@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(OverlapScope VERSION 0.1.0)
+project(Roger VERSION 0.1.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,7 +10,7 @@ if(APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "" FORCE)
 endif()
 
-option(OVERLAPSCOPE_BUILD_TESTS "Build the offline engine test" OFF)
+option(ROGER_BUILD_TESTS "Build the offline engine test" OFF)
 
 include(FetchContent)
 FetchContent_Declare(
@@ -20,12 +20,12 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
 
-juce_add_plugin(OverlapScope
+juce_add_plugin(Roger
     COMPANY_NAME "TuNombre"
     PLUGIN_MANUFACTURER_CODE Tnom
-    PLUGIN_CODE Ovsc
+    PLUGIN_CODE Rogr
     FORMATS VST3
-    PRODUCT_NAME "OverlapScope"
+    PRODUCT_NAME "Roger"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
@@ -33,17 +33,17 @@ juce_add_plugin(OverlapScope
     VST3_CATEGORIES Fx Analyzer
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
-target_sources(OverlapScope PRIVATE
+target_sources(Roger PRIVATE
     Source/SpectrumEngine.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp)
 
-target_compile_definitions(OverlapScope PUBLIC
+target_compile_definitions(Roger PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0)
 
-target_link_libraries(OverlapScope
+target_link_libraries(Roger
     PRIVATE
         juce::juce_audio_utils
         juce::juce_dsp
@@ -52,7 +52,7 @@ target_link_libraries(OverlapScope
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
-if(OVERLAPSCOPE_BUILD_TESTS)
+if(ROGER_BUILD_TESTS)
     juce_add_console_app(EngineTest PRODUCT_NAME "EngineTest")
     target_sources(EngineTest PRIVATE
         Tests/EngineTest.cpp

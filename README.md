@@ -1,64 +1,75 @@
-# OverlapScope
+# Roger
 
-Plugin VST3 de analisis (no modifica el audio, no es un EQ) que muestra donde se pisan en frecuencia
-la pista donde esta insertado y otra pista elegida por sidechain. Visor inspirado en Voxengo SPAN.
+VST3 analysis plugin (it does not change the audio and it is not an EQ) that shows where the track it is
+inserted on overlaps in frequency with another track chosen through the sidechain. SPAN-inspired display.
 
-## Como se lee
+## How to read it
 
-- **Curva celeste**: espectro de la pista donde esta el plugin. **Curva magenta**: espectro del sidechain.
-- **Area bajo ambas curvas**: se pinta con un mapa de calor (azul -> amarillo -> rojo) segun la severidad de la colision.
-- **Barra inferior**: severidad por frecuencia, de un vistazo.
-- **Panel derecho**: las 5 zonas mas problematicas, rankeadas, con su nivel (LEVE / MODERADA / CRITICA) y la frecuencia del pico.
-- Pasando el mouse sobre el grafico ves frecuencia, nivel de cada pista y % de colision.
+- **Blue curve**: spectrum of the track the plugin is on. **Magenta curve**: spectrum of the sidechain track.
+- **Area under both curves**: heat map (blue -> yellow -> red) showing how severe the collision is.
+- **Bar under the graph**: collision severity per frequency, at a glance.
+- **Overlaps button** (top right): opens/closes the panel with the 5 worst zones, ranked, with their level
+  (MILD / MODERATE / CRITICAL) and peak frequency. It is hidden by default.
+- **Zoom**: click on the graph, hold and drag **up** to zoom in / **down** to zoom out on the frequency axis
+  (centred on the point you clicked). The mouse wheel also zooms. **Double-click** resets.
+- Hovering the graph shows frequency, level of each track and collision %.
+- Hover any control to get a tooltip explaining it.
 
-## Como se calcula la severidad
+## Controls
 
-1. FFT de 8192 puntos (ventana Hann) de cada fuente, suavizada a 1/N de octava y con compensacion de pendiente (como SPAN).
-2. Por cada frecuencia se toma el **menor** de los dos niveles: solo hay conflicto si **ambas** estan fuertes.
-3. Ese nivel se mide contra la referencia = el pico de la pista mas baja de las dos. La ventana la define **Sensibilidad** (dB).
-4. Se penaliza si una esta mucho mas fuerte que la otra y se promedia en el tiempo (sube rapido, baja en ~1 s),
-   asi un golpe aislado pesa menos que un choque sostenido.
-5. Las zonas contiguas con severidad > 0.30 se agrupan, se rankean y se clasifican: pico >= 0.70 critica, >= 0.50 moderada, el resto leve.
+- **Slope**: tilts the display in dB/oct so normal music looks flat (0 = flat, 4.5 = SPAN-style). It also affects how collisions are measured.
+- **Smoothing**: averages neighbouring frequencies into 1/N-octave bands. 1/3 and 1/2 = smooth; 1/24 or Off = detailed but jagged. Wider smoothing merges narrow peaks into broader zones.
+- **Range**: visible level range (60/90/120 dB). Display only.
+- **Sensitivity**: how far below the quieter track's peak an overlap still counts as a collision (10-60 dB).
+  Low = only the loudest overlaps; high = quieter overlaps are flagged too.
+- **Decay**: how fast the curves fall after a peak (dB/s).
 
-Los umbrales estan en `Source/SpectrumEngine.cpp` (`computeSeverity` y `findZones`).
+## How severity is calculated
 
-## Compilar
+1. 8192-point FFT (Hann window) of each source, smoothed to 1/N octave, with slope compensation (like SPAN).
+2. At each frequency the **lower** of the two levels is used: there is only a conflict if **both** are loud.
+3. That level is measured against the reference = the peak of the quieter of the two tracks. **Sensitivity** sets the window (dB).
+4. It is reduced if one track is much louder than the other, and averaged over time (fast rise, ~1 s fall),
+   so an isolated hit weighs less than a sustained clash.
+5. Contiguous zones with severity > 0.30 are grouped, ranked and classified: peak >= 0.70 critical, >= 0.50 moderate, otherwise mild.
 
-Requiere CMake 3.22+ y un compilador C++17. JUCE 8.0.6 se descarga solo.
+Thresholds live in `Source/SpectrumEngine.cpp` (`computeSeverity` and `findZones`).
+
+## Build
+
+Needs CMake 3.22+ and a C++17 compiler. JUCE 8.0.6 is downloaded automatically.
 
 ```
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ```
 
-El VST3 queda en `build/OverlapScope_artefacts/Release/VST3/`. Sin instalar nada, tambien podes subir el repo a GitHub:
-el workflow `.github/workflows/build.yml` compila para Windows y macOS y deja el plugin en *Actions -> Artifacts*.
+The VST3 ends up in `build/Roger_artefacts/Release/VST3/`. The workflow `.github/workflows/build.yml`
+builds for Windows and macOS on every push; get the plugin from *Actions -> Artifacts*.
 
-Test offline del motor (senales sinteticas): `cmake -B build -DOVERLAPSCOPE_BUILD_TESTS=ON && cmake --build build --target EngineTest`.
+Offline engine test (synthetic signals): `cmake -B build -DROGER_BUILD_TESTS=ON && cmake --build build --target EngineTest`.
 
-### Instalar
+### Install
 
-- Windows: copiar `OverlapScope.vst3` a `C:\Program Files\Common Files\VST3`
-- macOS: copiar a `~/Library/Audio/Plug-Ins/VST3` y, como el binario no esta firmado:
-  `xattr -cr OverlapScope.vst3 && codesign --force --deep -s - OverlapScope.vst3`
+- Windows: copy `Roger.vst3` to `C:\Program Files\Common Files\VST3` (delete any old `OverlapScope.vst3` first)
+- macOS: copy to `~/Library/Audio/Plug-Ins/VST3` and, since the binary is unsigned:
+  `xattr -cr Roger.vst3 && codesign --force --deep -s - Roger.vst3`
 
-## Sidechain en el host
+## Sidechain in the host
 
-La version actual recibe **una fuente de sidechain por vez** (es lo mas compatible entre hosts); para comparar con otra pista se cambia la fuente.
+This version takes **one sidechain source at a time** (the most compatible option across hosts); change the source to compare with another track.
 
-- **Cubase**: insertar el plugin en la pista, activar el boton de Side-Chain del plugin y elegir la pista origen
-  (segun la version, desde el selector del plugin o desde los Sends de la pista origen).
-- **Ableton Live (11 o superior)**: con el plugin cargado, desplegar la seccion de sidechain del dispositivo y elegir la pista en
-  "Audio From" (opciones Pre FX / Post FX / Post Mixer).
+- **Cubase**: insert the plugin, enable its Side-Chain button and pick the source track.
+- **Ableton Live (11 or later)**: unfold the device's sidechain section and pick the track under "Audio From".
 
-## Licencia
+## License
 
-JUCE se distribuye bajo AGPLv3 o licencia comercial. Si el plugin se va a vender o distribuir cerrado, hace falta licencia comercial de JUCE.
-Cambia `COMPANY_NAME` y los codigos de plugin/fabricante en `CMakeLists.txt` antes de publicar.
+JUCE is distributed under AGPLv3 or a commercial license. If you plan to sell or distribute the plugin closed-source, you need a commercial JUCE license.
+Change `COMPANY_NAME` and the plugin/manufacturer codes in `CMakeLists.txt` before publishing.
 
-## Ideas para proximas versiones
+## Ideas for next versions
 
-- Varios buses de sidechain (comparar con 2-4 pistas a la vez, segun soporte del host)
-- Modo stereo / Mid-Side por separado
-- Congelar y comparar capturas, y exportar el ranking de zonas
-- Referencia de severidad por percentil en lugar de pico (mas robusta con picos aislados)
+- Several sidechain buses (compare 2-4 tracks at once, depending on host support)
+- Stereo / Mid-Side analysis
+- Freeze and compare snapshots, export the zone ranking
+- Percentile-based severity reference instead of peak (more robust to isolated peaks)

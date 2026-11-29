@@ -5,11 +5,11 @@
 
 // Pass-through analyser: audio is never modified. Input 0 = this track,
 // input 1 = sidechain (the track chosen in the host).
-class OverlapScopeProcessor : public juce::AudioProcessor
+class RogerProcessor : public juce::AudioProcessor
 {
 public:
-    OverlapScopeProcessor();
-    ~OverlapScopeProcessor() override = default;
+    RogerProcessor();
+    ~RogerProcessor() override = default;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -20,7 +20,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
-    const juce::String getName() const override { return "OverlapScope"; }
+    const juce::String getName() const override { return "Roger"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
@@ -57,5 +57,5 @@ private:
 
     std::atomic<float> scPeak { 0.0f }, mainPeak { 0.0f };
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OverlapScopeProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RogerProcessor)
 };

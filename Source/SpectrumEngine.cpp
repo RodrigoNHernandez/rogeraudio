@@ -206,7 +206,7 @@ void SpectrumEngine::findZones()
     zones.clear();
 
     constexpr float threshold = 0.30f;
-    constexpr int maxGap = 4;
+    constexpr int maxGap = 12;
     int i = 0;
 
     while (i < numPoints)
@@ -235,7 +235,7 @@ void SpectrumEngine::findZones()
 
         i = last + 1;
 
-        if (last - start < 2)
+        if (last - start < 6)
             continue;
 
         Zone z;

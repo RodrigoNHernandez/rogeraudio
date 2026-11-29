@@ -24,5 +24,5 @@ jobs:
       - name: Upload VST3
         uses: actions/upload-artifact@v4
         with:
-          name: OverlapScope-${{ matrix.os }}
-          path: build/OverlapScope_artefacts/Release/VST3
+          name: Roger-${{ matrix.os }}
+          path: build/Roger_artefacts/Release/VST3

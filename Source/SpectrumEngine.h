@@ -44,7 +44,7 @@ public:
     static constexpr int fftOrder = 13;
     static constexpr int fftSize = 1 << fftOrder;
     static constexpr int numBins = fftSize / 2 + 1;
-    static constexpr int numPoints = 600;       // display points, 20 Hz .. 20 kHz
+    static constexpr int numPoints = 1800;      // display points, 20 Hz .. 20 kHz (600 per decade)
     static constexpr float minFreq = 20.0f;
     static constexpr float maxFreq = 20000.0f;
     static constexpr float floorDb = -150.0f;

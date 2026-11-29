@@ -1,7 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
-OverlapScopeProcessor::OverlapScopeProcessor()
+RogerProcessor::RogerProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
@@ -10,39 +10,39 @@ OverlapScopeProcessor::OverlapScopeProcessor()
 {
 }
 
-juce::AudioProcessorValueTreeState::ParameterLayout OverlapScopeProcessor::createLayout()
+juce::AudioProcessorValueTreeState::ParameterLayout RogerProcessor::createLayout()
 {
     using namespace juce;
     std::vector<std::unique_ptr<RangedAudioParameter>> p;
 
-    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "slope", 1 }, "Pendiente",
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "slope", 1 }, "Slope",
                                                         NormalisableRange<float> (0.0f, 9.0f, 0.1f), 4.5f,
                                                         AudioParameterFloatAttributes().withLabel ("dB/oct")));
 
-    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "smooth", 1 }, "Suavizado",
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "smooth", 1 }, "Smoothing",
                                                          StringArray { "Off", "1/24 oct", "1/12 oct", "1/6 oct", "1/3 oct", "1/2 oct" }, 3));
 
-    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "range", 1 }, "Rango",
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "range", 1 }, "Range",
                                                          StringArray { "60 dB", "90 dB", "120 dB" }, 1));
 
-    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "sens", 1 }, "Sensibilidad",
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "sens", 1 }, "Sensitivity",
                                                         NormalisableRange<float> (10.0f, 60.0f, 1.0f), 30.0f,
                                                         AudioParameterFloatAttributes().withLabel ("dB")));
 
-    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "fall", 1 }, "Caida",
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "fall", 1 }, "Decay",
                                                         NormalisableRange<float> (5.0f, 60.0f, 1.0f), 20.0f,
                                                         AudioParameterFloatAttributes().withLabel ("dB/s")));
 
     return { p.begin(), p.end() };
 }
 
-void OverlapScopeProcessor::prepareToPlay (double sampleRate, int)
+void RogerProcessor::prepareToPlay (double sampleRate, int)
 {
     const juce::ScopedLock sl (engineLock);
     engine.prepare (sampleRate);
 }
 
-bool OverlapScopeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+bool RogerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto mainIn = layouts.getMainInputChannelSet();
     const auto mainOut = layouts.getMainOutputChannelSet();
@@ -63,7 +63,7 @@ bool OverlapScopeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) 
     return true;
 }
 
-void OverlapScopeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void RogerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
 
@@ -134,7 +134,7 @@ void OverlapScopeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     // Audio passes through untouched.
 }
 
-void OverlapScopeProcessor::updateAnalysis (float dtSeconds)
+void RogerProcessor::updateAnalysis (float dtSeconds)
 {
     static constexpr float smoothTable[] = { 0.0f, 1.0f / 24.0f, 1.0f / 12.0f, 1.0f / 6.0f, 1.0f / 3.0f, 0.5f };
     const int idx = juce::jlimit (0, 5, (int) apvts.getRawParameterValue ("smooth")->load());
@@ -147,18 +147,18 @@ void OverlapScopeProcessor::updateAnalysis (float dtSeconds)
     engine.process (mainRing, scRing, dtSeconds);
 }
 
-juce::AudioProcessorEditor* OverlapScopeProcessor::createEditor()
+juce::AudioProcessorEditor* RogerProcessor::createEditor()
 {
-    return new OverlapScopeEditor (*this);
+    return new RogerEditor (*this);
 }
 
-void OverlapScopeProcessor::getStateInformation (juce::MemoryBlock& destData)
+void RogerProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     if (auto xml = apvts.copyState().createXml())
         copyXmlToBinary (*xml, destData);
 }
 
-void OverlapScopeProcessor::setStateInformation (const void* data, int sizeInBytes)
+void RogerProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (apvts.state.getType()))
@@ -167,5 +167,5 @@ void OverlapScopeProcessor::setStateInformation (const void* data, int sizeInByt
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
-    return new OverlapScopeProcessor();
+    return new RogerProcessor();
 }
