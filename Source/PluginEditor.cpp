@@ -125,8 +125,8 @@ RogerEditor::RogerEditor (RogerProcessor& p)
     addAndMakeVisible (zonesButton);
 
     setResizable (true, true);
-    setResizeLimits (700, 450, 1800, 1000);
-    setSize (900, 580);
+    setResizeLimits (800, 520, 1900, 1100);
+    setSize (1000, 660);
 
     lastTick = juce::Time::getMillisecondCounterHiRes();
     startTimerHz (30);
@@ -142,7 +142,7 @@ void RogerEditor::addSlider (juce::Slider& s, juce::Label& l, const juce::String
                              const juce::String& paramId, std::unique_ptr<SliderAttachment>& att)
 {
     s.setSliderStyle (juce::Slider::LinearHorizontal);
-    s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 62, 20);
+    s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 72, 22);
     s.setColour (juce::Slider::thumbColourId, mainColour);
     s.setColour (juce::Slider::trackColourId, mainColour.withAlpha (0.5f));
     s.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white);
@@ -152,7 +152,7 @@ void RogerEditor::addSlider (juce::Slider& s, juce::Label& l, const juce::String
 
     l.setText (text, juce::dontSendNotification);
     l.setColour (juce::Label::textColourId, textColour);
-    l.setFont (laf.font (12.0f));
+    l.setFont (laf.font (14.0f));
     addAndMakeVisible (l);
 
     att = std::make_unique<SliderAttachment> (proc.apvts, paramId, s);
@@ -170,7 +170,7 @@ void RogerEditor::addCombo (juce::ComboBox& c, juce::Label& l, const juce::Strin
 
     l.setText (text, juce::dontSendNotification);
     l.setColour (juce::Label::textColourId, textColour);
-    l.setFont (laf.font (12.0f));
+    l.setFont (laf.font (14.0f));
     addAndMakeVisible (l);
 
     att = std::make_unique<ComboAttachment> (proc.apvts, paramId, c);
@@ -190,11 +190,13 @@ void RogerEditor::resized()
 {
     auto r = getLocalBounds().reduced (12);
 
-    brandArea = r.removeFromBottom (16);
+    brandArea = r.removeFromBottom (18);
+    headerArea = r.removeFromTop (46);
+    r.removeFromTop (6);
 
     if (showZones)
     {
-        panelArea = r.removeFromRight (230).toFloat();
+        panelArea = r.removeFromRight (260).toFloat();
         r.removeFromRight (10);
     }
     else
@@ -202,15 +204,15 @@ void RogerEditor::resized()
         panelArea = {};
     }
 
-    auto controls = r.removeFromBottom (52);
+    auto controls = r.removeFromBottom (62);
     r.removeFromBottom (8);
 
     const int colW = controls.getWidth() / 5;
     auto place = [&] (juce::Label& l, juce::Component& c)
     {
         auto cell = controls.removeFromLeft (colW).reduced (4, 0);
-        l.setBounds (cell.removeFromTop (18));
-        c.setBounds (cell.removeFromTop (26));
+        l.setBounds (cell.removeFromTop (20));
+        c.setBounds (cell.removeFromTop (30));
     };
     place (slopeLabel, slopeSlider);
     place (smoothLabel, smoothBox);
@@ -218,10 +220,10 @@ void RogerEditor::resized()
     place (sensLabel, sensSlider);
     place (fallLabel, fallSlider);
 
-    auto legendRow = r.removeFromTop (24);
-    zonesButton.setBounds (legendRow.removeFromRight (100).reduced (0, 1));
+    auto legendRow = r.removeFromTop (28);
+    zonesButton.setBounds (legendRow.removeFromRight (112).reduced (0, 1));
 
-    graphArea = r.withTrimmedLeft (34).withTrimmedBottom (34).toFloat();
+    graphArea = r.withTrimmedLeft (42).withTrimmedBottom (40).toFloat();
 }
 
 //==============================================================================
@@ -324,23 +326,23 @@ void RogerEditor::paint (juce::Graphics& g)
 
     // ---- legend, status and zoom hint
     {
-        const int ly = (int) graphArea.getY() - 22;
+        const int ly = (int) graphArea.getY() - 26;
         const int lx = (int) graphArea.getX();
 
-        g.setFont (laf.font (13.0f));
+        g.setFont (laf.font (15.0f));
         g.setColour (mainColour);
-        g.fillRoundedRectangle ((float) lx, (float) ly + 6.0f, 14.0f, 4.0f, 2.0f);
-        g.drawText ("This track", lx + 20, ly, 84, 18, juce::Justification::centredLeft);
+        g.fillRoundedRectangle ((float) lx, (float) ly + 9.0f, 16.0f, 4.0f, 2.0f);
+        g.drawText ("This track", lx + 22, ly, 100, 22, juce::Justification::centredLeft);
         g.setColour (sideColour);
-        g.fillRoundedRectangle ((float) lx + 112.0f, (float) ly + 6.0f, 14.0f, 4.0f, 2.0f);
-        g.drawText ("Sidechain", lx + 132, ly, 80, 18, juce::Justification::centredLeft);
+        g.fillRoundedRectangle ((float) lx + 130.0f, (float) ly + 9.0f, 16.0f, 4.0f, 2.0f);
+        g.drawText ("Sidechain", lx + 152, ly, 96, 22, juce::Justification::centredLeft);
 
         if (proc.getSidechainPeak() < 0.00003f)
         {
             g.setColour (juce::Colour (0xffff8a65));
-            g.setFont (laf.font (12.0f));
+            g.setFont (laf.font (14.0f));
             g.drawText ("No sidechain signal - enable it and pick the source track in your DAW",
-                        lx + 232, ly, juce::jmax (100, (int) graphArea.getWidth() - 360), 18,
+                        lx + 262, ly, juce::jmax (100, (int) graphArea.getWidth() - 400), 22,
                         juce::Justification::centredLeft);
         }
         else
@@ -351,8 +353,8 @@ void RogerEditor::paint (juce::Graphics& g)
                 hint = "Zoom " + juce::String (zoom, 1) + "x  |  " + hint;
 
             g.setColour (textColour);
-            g.setFont (laf.font (11.0f));
-            g.drawText (hint, (int) graphArea.getRight() - 100 - 360, ly, 355, 18, juce::Justification::centredRight);
+            g.setFont (laf.font (13.0f));
+            g.drawText (hint, (int) graphArea.getRight() - 112 - 440, ly, 436, 22, juce::Justification::centredRight);
         }
     }
 
@@ -361,7 +363,7 @@ void RogerEditor::paint (juce::Graphics& g)
     g.fillRoundedRectangle (graphArea.expanded (0.0f), 4.0f);
 
     // ---- frequency grid
-    g.setFont (laf.font (11.0f));
+    g.setFont (laf.font (13.0f));
     {
         const float fLo = std::pow (10.0f, viewLo), fHi = std::pow (10.0f, viewHi);
         std::vector<float> ticks;
@@ -399,10 +401,10 @@ void RogerEditor::paint (juce::Graphics& g)
                 wantLabel = (m == 1 || m == 2 || m == 5);
             }
 
-            if (wantLabel && x - lastLabelX >= 38.0f)
+            if (wantLabel && x - lastLabelX >= 46.0f)
             {
                 g.setColour (textColour);
-                g.drawText (tickLabel (f), (int) x - 22, (int) graphArea.getBottom() + 2, 44, 14, juce::Justification::centred);
+                g.drawText (tickLabel (f), (int) x - 26, (int) graphArea.getBottom() + 2, 52, 16, juce::Justification::centred);
                 lastLabelX = x;
             }
         }
@@ -415,7 +417,7 @@ void RogerEditor::paint (juce::Graphics& g)
         g.setColour (gridColour);
         g.drawHorizontalLine ((int) y, graphArea.getX(), graphArea.getRight());
         g.setColour (textColour);
-        g.drawText (juce::String ((int) db), (int) graphArea.getX() - 32, (int) y - 7, 28, 14,
+        g.drawText (juce::String ((int) db), (int) graphArea.getX() - 40, (int) y - 8, 36, 16,
                     juce::Justification::centredRight);
     }
 
@@ -505,7 +507,7 @@ void RogerEditor::paint (juce::Graphics& g)
 
     // ---- severity strip under the axis labels
     {
-        const auto strip = juce::Rectangle<float> (graphArea.getX(), graphArea.getBottom() + 18.0f, graphArea.getWidth(), 10.0f);
+        const auto strip = juce::Rectangle<float> (graphArea.getX(), graphArea.getBottom() + 22.0f, graphArea.getWidth(), 10.0f);
         g.setColour (gridColour);
         g.fillRoundedRectangle (strip, 3.0f);
 
@@ -530,14 +532,14 @@ void RogerEditor::paint (juce::Graphics& g)
                           + " dB   sidechain " + juce::String (B[(size_t) idx], 1)
                           + " dB   collision " + juce::String ((int) std::round (S[(size_t) idx] * 100.0f)) + "%";
 
-        auto box = juce::Rectangle<float> (hoverPos.x + 12.0f, hoverPos.y + 12.0f, 360.0f, 20.0f);
+        auto box = juce::Rectangle<float> (hoverPos.x + 12.0f, hoverPos.y + 12.0f, 430.0f, 24.0f);
         if (box.getRight() > graphArea.getRight())
-            box.setX (hoverPos.x - 372.0f);
+            box.setX (hoverPos.x - 442.0f);
 
         g.setColour (juce::Colour (0xe0000000));
         g.fillRoundedRectangle (box, 4.0f);
         g.setColour (juce::Colours::white);
-        g.setFont (laf.font (12.0f));
+        g.setFont (laf.font (14.0f));
         g.drawText (text, box.toNearestInt(), juce::Justification::centred);
     }
 
@@ -549,15 +551,15 @@ void RogerEditor::paint (juce::Graphics& g)
         g.fillRoundedRectangle (p, 6.0f);
 
         g.setColour (juce::Colours::white);
-        g.setFont (laf.font (14.0f, true));
-        g.drawText ("OVERLAPS", p.removeFromTop (30).reduced (12, 0).toNearestInt(), juce::Justification::centredLeft);
+        g.setFont (laf.font (16.0f, true));
+        g.drawText ("OVERLAPS", p.removeFromTop (36).reduced (12, 0).toNearestInt(), juce::Justification::centredLeft);
 
         const auto& zones = eng.getZones();
 
         if (zones.empty())
         {
             g.setColour (textColour);
-            g.setFont (laf.font (12.0f));
+            g.setFont (laf.font (14.0f));
             g.drawFittedText ("No relevant overlaps.\nPlay both tracks.",
                               p.reduced (12, 4).toNearestInt(), juce::Justification::topLeft, 3);
         }
@@ -566,7 +568,7 @@ void RogerEditor::paint (juce::Graphics& g)
 
         for (const auto& z : zones)
         {
-            auto row = p.removeFromTop (50).reduced (8, 3);
+            auto row = p.removeFromTop (58).reduced (8, 3);
             const auto col = heat (juce::jmax (z.peak, 0.45f)).withAlpha (1.0f);
 
             g.setColour (col);
@@ -574,19 +576,24 @@ void RogerEditor::paint (juce::Graphics& g)
             row.removeFromLeft (8.0f);
 
             g.setColour (juce::Colours::white);
-            g.setFont (laf.font (14.0f, true));
+            g.setFont (laf.font (16.0f, true));
             g.drawText (formatFreq (z.fLo) + " - " + formatFreq (z.fHi),
-                        row.removeFromTop (22.0f).toNearestInt(), juce::Justification::centredLeft);
+                        row.removeFromTop (26.0f).toNearestInt(), juce::Justification::centredLeft);
 
             g.setColour (col);
-            g.setFont (laf.font (12.0f));
+            g.setFont (laf.font (13.0f));
             g.drawText (juce::String (names[z.level]) + "  |  peak " + formatFreq (z.fPeak),
                         row.toNearestInt(), juce::Justification::centredLeft);
         }
     }
 
+    // ---- header: plugin name (the logo will replace this text)
+    g.setColour (juce::Colours::white);
+    g.setFont (laf.font (32.0f, true));
+    g.drawText ("Roger", headerArea.withWidth (260), juce::Justification::centredLeft);
+
     // ---- brand
     g.setColour (textColour.withAlpha (0.7f));
-    g.setFont (laf.font (11.0f));
+    g.setFont (laf.font (13.0f));
     g.drawText ("Roger  -  Roher Audio", brandArea, juce::Justification::centredRight);
 }

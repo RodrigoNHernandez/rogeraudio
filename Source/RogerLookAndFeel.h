@@ -34,15 +34,15 @@ public:
         return juce::Font (juce::FontOptions (semiBold ? semibold : regular).withHeight (height));
     }
 
-    juce::Font getLabelFont (juce::Label&) override { return font (12.0f); }
-    juce::Font getComboBoxFont (juce::ComboBox&) override { return font (13.0f); }
-    juce::Font getPopupMenuFont() override { return font (14.0f); }
-    juce::Font getTextButtonFont (juce::TextButton&, int) override { return font (13.0f, true); }
+    juce::Font getLabelFont (juce::Label&) override { return font (14.0f); }
+    juce::Font getComboBoxFont (juce::ComboBox&) override { return font (15.0f); }
+    juce::Font getPopupMenuFont() override { return font (16.0f); }
+    juce::Font getTextButtonFont (juce::TextButton&, int) override { return font (15.0f, true); }
 
     juce::Rectangle<int> getTooltipBounds (const juce::String& tipText, juce::Point<int> screenPos,
                                            juce::Rectangle<int> parentArea) override
     {
-        const auto layout = makeTipLayout (tipText, 360.0f);
+        const auto layout = makeTipLayout (tipText, 400.0f);
         const int w = (int) (layout.getWidth() + 18.0f);
         const int h = (int) (layout.getHeight() + 12.0f);
 
@@ -60,7 +60,7 @@ public:
         g.setColour (findColour (juce::TooltipWindow::outlineColourId));
         g.drawRoundedRectangle (bounds.reduced (0.5f), 5.0f, 1.0f);
 
-        makeTipLayout (text, 360.0f).draw (g, bounds.reduced (9.0f, 6.0f));
+        makeTipLayout (text, 400.0f).draw (g, bounds.reduced (9.0f, 6.0f));
     }
 
 private:
@@ -68,7 +68,7 @@ private:
     {
         juce::AttributedString s;
         s.setJustification (juce::Justification::centredLeft);
-        s.append (text, font (12.0f), findColour (juce::TooltipWindow::textColourId));
+        s.append (text, font (14.0f), findColour (juce::TooltipWindow::textColourId));
 
         juce::TextLayout layout;
         layout.createLayoutWithBalancedLineLengths (s, maxWidth);

@@ -49,7 +49,7 @@ private:
     bool showZones = false;
 
     juce::Rectangle<float> graphArea, panelArea;
-    juce::Rectangle<int> brandArea;
+    juce::Rectangle<int> brandArea, headerArea;
     juce::Point<float> hoverPos { -1.0f, -1.0f };
     double lastTick = 0.0;
 
