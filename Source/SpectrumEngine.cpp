@@ -118,20 +118,29 @@ void SpectrumEngine::toDisplay (const std::vector<float>& power, std::array<floa
             continue;
         }
 
-        float p;
+        const float f = freqs[(size_t) i];
+        float db;
+
         if (m.interp)
         {
+            // Catmull-Rom interpolation between FFT bins, in dB: rounder curve than linear
             const int k = (int) m.pos;
-            const float fr = m.pos - (float) k;
-            p = power[(size_t) k] * (1.0f - fr) + power[(size_t) (k + 1)] * fr;
+            const float t = m.pos - (float) k;
+            auto bin = [&power] (int idx)
+            {
+                return 10.0f * std::log10 (power[(size_t) juce::jlimit (0, numBins - 1, idx)] + 1.0e-15f);
+            };
+            const float p0 = bin (k - 1), p1 = bin (k), p2 = bin (k + 1), p3 = bin (k + 2);
+            db = 0.5f * ((2.0f * p1) + (-p0 + p2) * t + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t * t
+                         + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t * t * t);
         }
         else
         {
-            p = (prefix[(size_t) m.i1 + 1] - prefix[(size_t) m.i0]) / (float) (m.i1 - m.i0 + 1);
+            const float p = (prefix[(size_t) m.i1 + 1] - prefix[(size_t) m.i0]) / (float) (m.i1 - m.i0 + 1);
+            db = 10.0f * std::log10 (p + 1.0e-15f);
         }
 
-        const float f = freqs[(size_t) i];
-        const float db = 10.0f * std::log10 (p + 1.0e-15f) + slope * std::log2 (f / 1000.0f);
+        db += slope * std::log2 (f / 1000.0f);
         out[(size_t) i] = std::max (db, floorDb);
     }
 }

@@ -15,8 +15,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Downloading JUCE can fail now and then on the runners, so retry a few times.
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+        shell: bash
+        run: |
+          for i in 1 2 3 4; do
+            if cmake -B build -DCMAKE_BUILD_TYPE=Release; then exit 0; fi
+            echo "Configure failed (attempt $i), retrying in 30 s..."
+            rm -rf build
+            sleep 30
+          done
+          exit 1
 
       - name: Build
         run: cmake --build build --config Release --parallel

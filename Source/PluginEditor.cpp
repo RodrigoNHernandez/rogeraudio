@@ -21,6 +21,15 @@ juce::Colour heat (float s)
     return c.withAlpha (0.15f + 0.65f * s);
 }
 
+// same colour ramp, but fully transparent where there is no collision
+juce::Colour heatFade (float s, float alphaScale)
+{
+    if (s < 0.03f)
+        return heat (0.0f).withAlpha (0.0f);
+
+    return heat (s).withMultipliedAlpha (alphaScale);
+}
+
 juce::String formatFreq (float f)
 {
     if (f < 1000.0f)
@@ -47,12 +56,38 @@ float rangeDbFromIndex (int idx)
     static constexpr float table[] = { 60.0f, 90.0f, 120.0f };
     return table[juce::jlimit (0, 2, idx)];
 }
+
+// Catmull-Rom interpolation of a display curve at a fractional index
+float cubicAt (const std::array<float, SpectrumEngine::numPoints>& a, float fi)
+{
+    constexpr int n = SpectrumEngine::numPoints;
+    fi = juce::jlimit (0.0f, (float) (n - 1), fi);
+    const int i = juce::jmin ((int) fi, n - 2);
+    const float t = fi - (float) i;
+    const float p0 = a[(size_t) juce::jmax (i - 1, 0)];
+    const float p1 = a[(size_t) i];
+    const float p2 = a[(size_t) (i + 1)];
+    const float p3 = a[(size_t) juce::jmin (i + 2, n - 1)];
+    return 0.5f * ((2.0f * p1) + (-p0 + p2) * t + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t * t
+                   + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t * t * t);
+}
+
+float linearAt (const std::array<float, SpectrumEngine::numPoints>& a, float fi)
+{
+    constexpr int n = SpectrumEngine::numPoints;
+    fi = juce::jlimit (0.0f, (float) (n - 1), fi);
+    const int i = juce::jmin ((int) fi, n - 2);
+    const float t = fi - (float) i;
+    return a[(size_t) i] * (1.0f - t) + a[(size_t) (i + 1)] * t;
+}
 } // namespace
 
 //==============================================================================
 RogerEditor::RogerEditor (RogerProcessor& p)
     : AudioProcessorEditor (&p), proc (p)
 {
+    setLookAndFeel (&laf);
+
     for (int i = 0; i < SpectrumEngine::numPoints; ++i)
         logFreqs[(size_t) i] = fullLo + (fullHi - fullLo) * (float) i / (float) (SpectrumEngine::numPoints - 1);
 
@@ -91,7 +126,7 @@ RogerEditor::RogerEditor (RogerProcessor& p)
 
     setResizable (true, true);
     setResizeLimits (700, 450, 1800, 1000);
-    setSize (900, 560);
+    setSize (900, 580);
 
     lastTick = juce::Time::getMillisecondCounterHiRes();
     startTimerHz (30);
@@ -100,6 +135,7 @@ RogerEditor::RogerEditor (RogerProcessor& p)
 RogerEditor::~RogerEditor()
 {
     stopTimer();
+    setLookAndFeel (nullptr);
 }
 
 void RogerEditor::addSlider (juce::Slider& s, juce::Label& l, const juce::String& text, const juce::String& tip,
@@ -116,7 +152,7 @@ void RogerEditor::addSlider (juce::Slider& s, juce::Label& l, const juce::String
 
     l.setText (text, juce::dontSendNotification);
     l.setColour (juce::Label::textColourId, textColour);
-    l.setFont (juce::FontOptions (12.0f));
+    l.setFont (laf.font (12.0f));
     addAndMakeVisible (l);
 
     att = std::make_unique<SliderAttachment> (proc.apvts, paramId, s);
@@ -134,7 +170,7 @@ void RogerEditor::addCombo (juce::ComboBox& c, juce::Label& l, const juce::Strin
 
     l.setText (text, juce::dontSendNotification);
     l.setColour (juce::Label::textColourId, textColour);
-    l.setFont (juce::FontOptions (12.0f));
+    l.setFont (laf.font (12.0f));
     addAndMakeVisible (l);
 
     att = std::make_unique<ComboAttachment> (proc.apvts, paramId, c);
@@ -153,6 +189,8 @@ void RogerEditor::timerCallback()
 void RogerEditor::resized()
 {
     auto r = getLocalBounds().reduced (12);
+
+    brandArea = r.removeFromBottom (16);
 
     if (showZones)
     {
@@ -283,26 +321,26 @@ void RogerEditor::paint (juce::Graphics& g)
 
     auto yOf = [&] (float db) { return graphArea.getY() + graphArea.getHeight() * (maxDb - db) / (maxDb - minDb); };
     auto xOfLog = [&] (float lg) { return graphArea.getX() + graphArea.getWidth() * (lg - vLo) / span; };
-    auto xOf = [&] (int i) { return xOfLog (logFreqs[(size_t) i]); };
 
     // ---- legend, status and zoom hint
     {
         const int ly = (int) graphArea.getY() - 22;
         const int lx = (int) graphArea.getX();
 
-        g.setFont (13.0f);
+        g.setFont (laf.font (13.0f));
         g.setColour (mainColour);
-        g.fillRect (lx, ly + 6, 14, 4);
-        g.drawText ("This track", lx + 20, ly, 80, 18, juce::Justification::centredLeft);
+        g.fillRoundedRectangle ((float) lx, (float) ly + 6.0f, 14.0f, 4.0f, 2.0f);
+        g.drawText ("This track", lx + 20, ly, 84, 18, juce::Justification::centredLeft);
         g.setColour (sideColour);
-        g.fillRect (lx + 110, ly + 6, 14, 4);
-        g.drawText ("Sidechain", lx + 130, ly, 80, 18, juce::Justification::centredLeft);
+        g.fillRoundedRectangle ((float) lx + 112.0f, (float) ly + 6.0f, 14.0f, 4.0f, 2.0f);
+        g.drawText ("Sidechain", lx + 132, ly, 80, 18, juce::Justification::centredLeft);
 
         if (proc.getSidechainPeak() < 0.00003f)
         {
             g.setColour (juce::Colour (0xffff8a65));
+            g.setFont (laf.font (12.0f));
             g.drawText ("No sidechain signal - enable it and pick the source track in your DAW",
-                        lx + 230, ly, juce::jmax (100, (int) graphArea.getWidth() - 360), 18,
+                        lx + 232, ly, juce::jmax (100, (int) graphArea.getWidth() - 360), 18,
                         juce::Justification::centredLeft);
         }
         else
@@ -313,13 +351,17 @@ void RogerEditor::paint (juce::Graphics& g)
                 hint = "Zoom " + juce::String (zoom, 1) + "x  |  " + hint;
 
             g.setColour (textColour);
-            g.setFont (11.0f);
+            g.setFont (laf.font (11.0f));
             g.drawText (hint, (int) graphArea.getRight() - 100 - 360, ly, 355, 18, juce::Justification::centredRight);
         }
     }
 
+    // ---- graph background
+    g.setColour (juce::Colour (0xff11171d));
+    g.fillRoundedRectangle (graphArea.expanded (0.0f), 4.0f);
+
     // ---- frequency grid
-    g.setFont (11.0f);
+    g.setFont (laf.font (11.0f));
     {
         const float fLo = std::pow (10.0f, viewLo), fHi = std::pow (10.0f, viewHi);
         std::vector<float> ticks;
@@ -377,77 +419,100 @@ void RogerEditor::paint (juce::Graphics& g)
                     juce::Justification::centredRight);
     }
 
+    // ---- resample the curves every ~2.5 px so they can be drawn as smooth Bezier curves
+    const int nSamp = juce::jmax (8, (int) (graphArea.getWidth() / 2.5f));
+    std::vector<float> sx ((size_t) nSamp + 1), sa (sx.size()), sb (sx.size()), sm (sx.size()), ss (sx.size());
+
+    for (int j = 0; j <= nSamp; ++j)
+    {
+        const float frac = (float) j / (float) nSamp;
+        const float lg = vLo + frac * span;
+        const float fi = (lg - fullLo) / (fullHi - fullLo) * (float) (N - 1);
+
+        sx[(size_t) j] = graphArea.getX() + frac * graphArea.getWidth();
+        sa[(size_t) j] = juce::jmax (cubicAt (A, fi), SpectrumEngine::floorDb);
+        sb[(size_t) j] = juce::jmax (cubicAt (B, fi), SpectrumEngine::floorDb);
+        sm[(size_t) j] = juce::jmin (sa[(size_t) j], sb[(size_t) j]);
+        ss[(size_t) j] = juce::jlimit (0.0f, 1.0f, linearAt (S, fi));
+    }
+
+    auto buildCurve = [&] (const std::vector<float>& ys, juce::Path& p)
+    {
+        p.clear();
+        const int n = (int) ys.size();
+        auto pt = [&] (int i)
+        {
+            i = juce::jlimit (0, n - 1, i);
+            return juce::Point<float> (sx[(size_t) i], yOf (ys[(size_t) i]));
+        };
+
+        p.startNewSubPath (pt (0));
+        for (int i = 0; i < n - 1; ++i)
+        {
+            const auto p0 = pt (i - 1), p1 = pt (i), p2 = pt (i + 1), p3 = pt (i + 2);
+            p.cubicTo (p1 + (p2 - p0) / 6.0f, p2 - (p3 - p1) / 6.0f, p2);
+        }
+    };
+
+    auto closeToBottom = [&] (juce::Path p)
+    {
+        p.lineTo (sx.back(), graphArea.getBottom());
+        p.lineTo (sx.front(), graphArea.getBottom());
+        p.closeSubPath();
+        return p;
+    };
+
+    // horizontal gradient following the collision severity along the frequency axis
+    auto severityGradient = [&] (float alphaScale)
+    {
+        juce::ColourGradient grad (heatFade (ss.front(), alphaScale), sx.front(), 0.0f,
+                                   heatFade (ss.back(), alphaScale), sx.back(), 0.0f, false);
+        const int step = juce::jmax (1, nSamp / 90);
+        for (int j = step; j < nSamp; j += step)
+            grad.addColour ((double) j / (double) nSamp, heatFade (ss[(size_t) j], alphaScale));
+        return grad;
+    };
+
+    juce::Path curveA, curveB, curveMin;
+    buildCurve (sa, curveA);
+    buildCurve (sb, curveB);
+    buildCurve (sm, curveMin);
+
     // ---- data (clipped to the graph)
     g.saveState();
     g.reduceClipRegion (graphArea.toNearestInt());
 
-    // overlap shading: everything under BOTH curves, coloured by severity
-    for (int i = 0; i < N - 1; ++i)
-    {
-        const float x0 = xOf (i), x1 = xOf (i + 1);
-        if (x1 < graphArea.getX() || x0 > graphArea.getRight())
-            continue;
+    // soft fills under each curve
+    g.setGradientFill (juce::ColourGradient::vertical (mainColour.withAlpha (0.28f), graphArea.getY(),
+                                                       mainColour.withAlpha (0.02f), graphArea.getBottom()));
+    g.fillPath (closeToBottom (curveA));
+    g.setGradientFill (juce::ColourGradient::vertical (sideColour.withAlpha (0.28f), graphArea.getY(),
+                                                       sideColour.withAlpha (0.02f), graphArea.getBottom()));
+    g.fillPath (closeToBottom (curveB));
 
-        const float level = juce::jmin (A[(size_t) i], B[(size_t) i]);
-        const float sev = S[(size_t) i];
+    // overlap: everything under BOTH curves, coloured by collision severity
+    g.setGradientFill (severityGradient (1.0f));
+    g.fillPath (closeToBottom (curveMin));
 
-        if (level <= minDb || sev < 0.02f)
-            continue;
-
-        const float y = yOf (level);
-        g.setColour (heat (sev));
-        g.fillRect (x0, y, x1 - x0 + 0.6f, graphArea.getBottom() - y);
-    }
-
-    auto drawCurve = [&] (const std::array<float, SpectrumEngine::numPoints>& c, juce::Colour col)
-    {
-        juce::Path path;
-        bool started = false;
-        for (int i = 0; i < N; ++i)
-        {
-            const float x = xOf (i);
-            if (x < graphArea.getX() - 4.0f || x > graphArea.getRight() + 4.0f)
-                continue;
-
-            const float y = yOf (c[(size_t) i]);
-            if (! started)
-            {
-                path.startNewSubPath (x, y);
-                started = true;
-            }
-            else
-            {
-                path.lineTo (x, y);
-            }
-        }
-        g.setColour (col);
-        g.strokePath (path, juce::PathStrokeType (1.6f));
-    };
-    drawCurve (A, mainColour);
-    drawCurve (B, sideColour);
+    // lines
+    const juce::PathStrokeType stroke (1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    g.setColour (mainColour);
+    g.strokePath (curveA, stroke);
+    g.setColour (sideColour);
+    g.strokePath (curveB, stroke);
 
     g.restoreState();
 
     // ---- severity strip under the axis labels
     {
-        const float sy = graphArea.getBottom() + 18.0f;
+        const auto strip = juce::Rectangle<float> (graphArea.getX(), graphArea.getBottom() + 18.0f, graphArea.getWidth(), 10.0f);
         g.setColour (gridColour);
-        g.fillRect (graphArea.getX(), sy, graphArea.getWidth(), 10.0f);
+        g.fillRoundedRectangle (strip, 3.0f);
 
         g.saveState();
-        g.reduceClipRegion (juce::Rectangle<int> ((int) graphArea.getX(), (int) sy, (int) graphArea.getWidth(), 10));
-        for (int i = 0; i < N - 1; ++i)
-        {
-            if (S[(size_t) i] < 0.02f)
-                continue;
-
-            const float x0 = xOf (i), x1 = xOf (i + 1);
-            if (x1 < graphArea.getX() || x0 > graphArea.getRight())
-                continue;
-
-            g.setColour (heat (S[(size_t) i]).withAlpha (0.95f));
-            g.fillRect (x0, sy, x1 - x0 + 0.6f, 10.0f);
-        }
+        g.reduceClipRegion (strip.toNearestInt());
+        g.setGradientFill (severityGradient (1.4f));
+        g.fillRect (strip);
         g.restoreState();
     }
 
@@ -458,21 +523,21 @@ void RogerEditor::paint (juce::Graphics& g)
         const int idx = juce::jlimit (0, N - 1, (int) std::round ((lg - fullLo) / (fullHi - fullLo) * (float) (N - 1)));
 
         g.setColour (juce::Colours::white.withAlpha (0.35f));
-        g.drawVerticalLine ((int) xOf (idx), graphArea.getY(), graphArea.getBottom());
+        g.drawVerticalLine ((int) hoverPos.x, graphArea.getY(), graphArea.getBottom());
 
         const auto text = formatFreq (eng.getFrequency (idx))
                           + "   track " + juce::String (A[(size_t) idx], 1)
                           + " dB   sidechain " + juce::String (B[(size_t) idx], 1)
                           + " dB   collision " + juce::String ((int) std::round (S[(size_t) idx] * 100.0f)) + "%";
 
-        auto box = juce::Rectangle<float> (hoverPos.x + 12.0f, hoverPos.y + 12.0f, 340.0f, 20.0f);
+        auto box = juce::Rectangle<float> (hoverPos.x + 12.0f, hoverPos.y + 12.0f, 360.0f, 20.0f);
         if (box.getRight() > graphArea.getRight())
-            box.setX (hoverPos.x - 352.0f);
+            box.setX (hoverPos.x - 372.0f);
 
         g.setColour (juce::Colour (0xe0000000));
         g.fillRoundedRectangle (box, 4.0f);
         g.setColour (juce::Colours::white);
-        g.setFont (12.0f);
+        g.setFont (laf.font (12.0f));
         g.drawText (text, box.toNearestInt(), juce::Justification::centred);
     }
 
@@ -484,7 +549,7 @@ void RogerEditor::paint (juce::Graphics& g)
         g.fillRoundedRectangle (p, 6.0f);
 
         g.setColour (juce::Colours::white);
-        g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+        g.setFont (laf.font (14.0f, true));
         g.drawText ("OVERLAPS", p.removeFromTop (30).reduced (12, 0).toNearestInt(), juce::Justification::centredLeft);
 
         const auto& zones = eng.getZones();
@@ -492,7 +557,7 @@ void RogerEditor::paint (juce::Graphics& g)
         if (zones.empty())
         {
             g.setColour (textColour);
-            g.setFont (12.0f);
+            g.setFont (laf.font (12.0f));
             g.drawFittedText ("No relevant overlaps.\nPlay both tracks.",
                               p.reduced (12, 4).toNearestInt(), juce::Justification::topLeft, 3);
         }
@@ -509,14 +574,19 @@ void RogerEditor::paint (juce::Graphics& g)
             row.removeFromLeft (8.0f);
 
             g.setColour (juce::Colours::white);
-            g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+            g.setFont (laf.font (14.0f, true));
             g.drawText (formatFreq (z.fLo) + " - " + formatFreq (z.fHi),
                         row.removeFromTop (22.0f).toNearestInt(), juce::Justification::centredLeft);
 
             g.setColour (col);
-            g.setFont (12.0f);
+            g.setFont (laf.font (12.0f));
             g.drawText (juce::String (names[z.level]) + "  |  peak " + formatFreq (z.fPeak),
                         row.toNearestInt(), juce::Justification::centredLeft);
         }
     }
+
+    // ---- brand
+    g.setColour (textColour.withAlpha (0.7f));
+    g.setFont (laf.font (11.0f));
+    g.drawText ("Roger  -  Roher Audio", brandArea, juce::Justification::centredRight);
 }

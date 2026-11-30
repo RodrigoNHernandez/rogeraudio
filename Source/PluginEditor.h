@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "RogerLookAndFeel.h"
 
 class RogerEditor : public juce::AudioProcessorEditor,
                     private juce::Timer
@@ -33,6 +34,7 @@ private:
     void setView (float anchorLog, float anchorFrac, float newSpan);
     void resetView();
 
+    RogerLookAndFeel laf; // declared first so it is destroyed last
     RogerProcessor& proc;
 
     juce::TooltipWindow tooltipWindow { this, 500 };
@@ -47,6 +49,7 @@ private:
     bool showZones = false;
 
     juce::Rectangle<float> graphArea, panelArea;
+    juce::Rectangle<int> brandArea;
     juce::Point<float> hoverPos { -1.0f, -1.0f };
     double lastTick = 0.0;
 

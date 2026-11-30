@@ -1,6 +1,6 @@
 # Roger
 
-VST3 analysis plugin (it does not change the audio and it is not an EQ) that shows where the track it is
+By Roher Audio. VST3 analysis plugin (it does not change the audio and it is not an EQ) that shows where the track it is
 inserted on overlaps in frequency with another track chosen through the sidechain. SPAN-inspired display.
 
 ## How to read it
@@ -62,10 +62,14 @@ This version takes **one sidechain source at a time** (the most compatible optio
 - **Cubase**: insert the plugin, enable its Side-Chain button and pick the source track.
 - **Ableton Live (11 or later)**: unfold the device's sidechain section and pick the track under "Audio From".
 
+## Fonts
+
+The UI uses Poppins Italic and Poppins SemiBold Italic (embedded, SIL Open Font License 1.1; see `Assets/OFL.txt`).
+
 ## License
 
 JUCE is distributed under AGPLv3 or a commercial license. If you plan to sell or distribute the plugin closed-source, you need a commercial JUCE license.
-Change `COMPANY_NAME` and the plugin/manufacturer codes in `CMakeLists.txt` before publishing.
+Company name and plugin/manufacturer codes are set in `CMakeLists.txt` (`COMPANY_NAME "Roher Audio"`).
 
 ## Ideas for next versions
 

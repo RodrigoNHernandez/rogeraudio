@@ -20,11 +20,16 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
 
+juce_add_binary_data(RogerAssets SOURCES
+    Assets/Poppins-Italic.ttf
+    Assets/Poppins-SemiBoldItalic.ttf)
+
 juce_add_plugin(Roger
-    COMPANY_NAME "TuNombre"
-    PLUGIN_MANUFACTURER_CODE Tnom
+    COMPANY_NAME "Roher Audio"
+    PLUGIN_MANUFACTURER_CODE Rohr
     PLUGIN_CODE Rogr
     FORMATS VST3
+    BUNDLE_ID com.roheraudio.roger
     PRODUCT_NAME "Roger"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
@@ -45,6 +50,7 @@ target_compile_definitions(Roger PUBLIC
 
 target_link_libraries(Roger
     PRIVATE
+        RogerAssets
         juce::juce_audio_utils
         juce::juce_dsp
     PUBLIC
