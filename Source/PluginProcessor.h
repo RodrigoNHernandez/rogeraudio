@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "SpectrumEngine.h"
+#include "BandIsolator.h"
 
 // Pass-through analyser: audio is never modified. Input 0 = this track,
 // input 1 = sidechain (the track chosen in the host).
@@ -39,6 +40,13 @@ public:
     void updateAnalysis (float dtSeconds);
     const SpectrumEngine& getEngine() const noexcept { return engine; }
 
+    // Frequency solo (set from the editor): while active, the output is replaced by a
+    // band-pass of the chosen region. source: 0 = this track + sidechain, 1 = this track, 2 = sidechain
+    void setSolo (bool active, float freqHz) noexcept { soloFreq.store (freqHz); soloActive.store (active); }
+    void setSoloSource (int source) noexcept { soloSource.store (source); }
+    void setSoloBandwidth (float octaves) noexcept { soloBwOct.store (octaves); }
+    float getSoloBandwidth() const noexcept { return soloBwOct.load(); }
+
     float getSidechainPeak() const noexcept { return scPeak.load(); }
     float getMainPeak() const noexcept { return mainPeak.load(); }
 
@@ -55,7 +63,18 @@ private:
     std::array<float, chunk> mono {};
     std::array<float, chunk> zeros {};
 
+    void processSolo (juce::AudioBuffer<float>& buffer);
+
     std::atomic<float> scPeak { 0.0f }, mainPeak { 0.0f };
+
+    // frequency solo
+    std::atomic<bool> soloActive { false };
+    std::atomic<float> soloFreq { 1000.0f }, soloBwOct { 1.0f / 3.0f };
+    std::atomic<int> soloSource { 0 };
+    std::array<BandIsolator, 4> bands; // 0/1 = this track L/R, 2/3 = sidechain L/R
+    double currentSampleRate = 48000.0;
+    float soloGainNow = 0.0f, soloFreqNow = 1000.0f;
+    bool soloWasActive = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RogerProcessor)
 };

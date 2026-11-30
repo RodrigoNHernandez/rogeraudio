@@ -29,9 +29,13 @@ public:
         setColour (juce::TooltipWindow::outlineColourId, juce::Colour (0xff2c3640));
     }
 
+    // All text sizes are given at 100% and multiplied by the user's text-size setting.
+    void setScale (float newScale) { scale = newScale; }
+    float getScale() const { return scale; }
+
     juce::Font font (float height, bool semiBold = false) const
     {
-        return juce::Font (juce::FontOptions (semiBold ? semibold : regular).withHeight (height));
+        return juce::Font (juce::FontOptions (semiBold ? semibold : regular).withHeight (height * scale));
     }
 
     juce::Font getLabelFont (juce::Label&) override { return font (14.0f); }
@@ -76,4 +80,5 @@ private:
     }
 
     juce::Typeface::Ptr regular, semibold;
+    float scale = 1.0f;
 };

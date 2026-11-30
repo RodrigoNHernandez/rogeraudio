@@ -1,6 +1,6 @@
 # Roger
 
-By Roher Audio. VST3 analysis plugin (it does not change the audio and it is not an EQ) that shows where the track it is
+By Roher Audio. VST3 analysis plugin (it is not an EQ and it only changes the audio while you use the frequency solo) that shows where the track it is
 inserted on overlaps in frequency with another track chosen through the sidechain. SPAN-inspired display.
 
 ## How to read it
@@ -12,6 +12,11 @@ inserted on overlaps in frequency with another track chosen through the sidechai
   (MILD / MODERATE / CRITICAL) and peak frequency. It is hidden by default.
 - **Zoom**: click on the graph, hold and drag **up** to zoom in / **down** to zoom out on the frequency axis
   (centred on the point you clicked). The mouse wheel also zooms. **Double-click** resets.
+- **Frequency solo**: hold **Shift** (same key on Windows and macOS) and click on the graph, keep the mouse button
+  pressed to listen only to that frequency region; move the mouse sideways to sweep. Release to go back to the normal sound.
+  While soloing, the output of the track is replaced by a band-pass of the chosen region.
+- **Settings button** (top right): text size (100-175%), what the solo listens to (this track + sidechain / this track only /
+  sidechain only) and the solo bandwidth (1/6, 1/3 or 2/3 octave). Settings are saved for all instances.
 - Hovering the graph shows frequency, level of each track and collision %.
 - Hover any control to get a tooltip explaining it.
 
@@ -75,5 +80,6 @@ Company name and plugin/manufacturer codes are set in `CMakeLists.txt` (`COMPANY
 
 - Several sidechain buses (compare 2-4 tracks at once, depending on host support)
 - Stereo / Mid-Side analysis
+- Output level compensation for the frequency solo
 - Freeze and compare snapshots, export the zone ranking
 - Percentile-based severity reference instead of peak (more robust to isolated peaks)

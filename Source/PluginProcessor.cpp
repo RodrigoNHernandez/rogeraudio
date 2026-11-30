@@ -38,8 +38,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout RogerProcessor::createLayout
 
 void RogerProcessor::prepareToPlay (double sampleRate, int)
 {
-    const juce::ScopedLock sl (engineLock);
-    engine.prepare (sampleRate);
+    {
+        const juce::ScopedLock sl (engineLock);
+        engine.prepare (sampleRate);
+    }
+
+    currentSampleRate = sampleRate;
+    for (auto& b : bands)
+        b.prepare (sampleRate);
+
+    soloGainNow = 0.0f;
+    soloWasActive = false;
 }
 
 bool RogerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -131,7 +140,75 @@ void RogerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         scPeak.store (0.0f);
     }
 
-    // Audio passes through untouched.
+    // Audio passes through untouched, except while the editor is soloing a frequency.
+    processSolo (buffer);
+}
+
+void RogerProcessor::processSolo (juce::AudioBuffer<float>& buffer)
+{
+    const bool active = soloActive.load();
+
+    if (! active && soloGainNow <= 0.0f)
+    {
+        soloWasActive = false;
+        return;
+    }
+
+    if (active && ! soloWasActive) // solo just started
+    {
+        for (auto& b : bands)
+            b.reset();
+        soloFreqNow = soloFreq.load();
+    }
+    soloWasActive = active;
+
+    auto* mainBus = getBus (true, 0);
+    auto* scBus = getBus (true, 1);
+    const int mainCh = juce::jmin (2, mainBus != nullptr ? mainBus->getNumberOfChannels() : 0);
+    const bool scOn = scBus != nullptr && scBus->isEnabled() && scBus->getNumberOfChannels() > 0;
+    const int scCh = scOn ? scBus->getNumberOfChannels() : 0;
+
+    if (mainCh == 0)
+        return;
+
+    const int mainStart = getChannelIndexInProcessBlockBuffer (true, 0, 0);
+    const int scStart = scOn ? getChannelIndexInProcessBlockBuffer (true, 1, 0) : 0;
+    const int source = soloSource.load();
+    const bool useMain = source != 2;
+    const bool useSide = scOn && source != 1;
+
+    // glide the centre frequency towards the target once per block, so sweeping does not click
+    soloFreqNow += (soloFreq.load() - soloFreqNow) * 0.4f;
+    const float bw = soloBwOct.load();
+    for (auto& b : bands)
+        b.setBand (soloFreqNow, bw);
+
+    const float step = 1.0f / (0.01f * (float) currentSampleRate); // 10 ms fade in/out
+    const float targetGain = active ? 1.0f : 0.0f;
+    const int n = buffer.getNumSamples();
+
+    for (int i = 0; i < n; ++i)
+    {
+        if (soloGainNow < targetGain)
+            soloGainNow = juce::jmin (targetGain, soloGainNow + step);
+        else if (soloGainNow > targetGain)
+            soloGainNow = juce::jmax (targetGain, soloGainNow - step);
+
+        for (int ch = 0; ch < mainCh; ++ch)
+        {
+            float* out = buffer.getWritePointer (mainStart + ch);
+            const float dry = out[i];
+            float wet = 0.0f;
+
+            if (useMain)
+                wet += bands[(size_t) ch].process (dry);
+
+            if (useSide)
+                wet += bands[(size_t) (2 + ch)].process (buffer.getReadPointer (scStart + juce::jmin (ch, scCh - 1))[i]);
+
+            out[i] = dry + (wet - dry) * soloGainNow;
+        }
+    }
 }
 
 void RogerProcessor::updateAnalysis (float dtSeconds)
