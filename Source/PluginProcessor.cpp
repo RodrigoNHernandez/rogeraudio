@@ -8,6 +8,28 @@ RogerProcessor::RogerProcessor()
                           .withInput ("Sidechain", juce::AudioChannelSet::stereo(), false)),
       apvts (*this, nullptr, "STATE", createLayout())
 {
+    analysisThread.startThread (juce::Thread::Priority::low);
+}
+
+RogerProcessor::~RogerProcessor()
+{
+    analysisThread.stopThread (2000);
+}
+
+void AnalysisThread::run()
+{
+    double last = juce::Time::getMillisecondCounterHiRes();
+
+    while (! threadShouldExit())
+    {
+        wait (33);
+
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        const float dt = (float) ((now - last) * 0.001);
+        last = now;
+
+        owner.updateAnalysis (dt);
+    }
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout RogerProcessor::createLayout()
@@ -217,6 +239,13 @@ void RogerProcessor::updateAnalysis (float dtSeconds)
     const int idx = juce::jlimit (0, 5, (int) apvts.getRawParameterValue ("smooth")->load());
 
     const juce::ScopedLock sl (engineLock);
+
+    // nothing to analyse until new audio has arrived (e.g. transport stopped and the host is not running us)
+    const auto pos = mainRing.position();
+    if (pos == lastRingPos)
+        return;
+    lastRingPos = pos;
+
     engine.setParams (apvts.getRawParameterValue ("slope")->load(),
                       smoothTable[idx],
                       apvts.getRawParameterValue ("sens")->load(),

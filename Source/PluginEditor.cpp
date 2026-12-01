@@ -2,6 +2,8 @@
 
 #include <initializer_list>
 
+#include "NoteName.h"
+
 namespace
 {
 const juce::Colour bgColour { 0xff0f1318 };
@@ -69,6 +71,23 @@ juce::String tickLabel (float f)
     if (t.endsWith ("."))
         t = t.dropLastCharacters (1);
     return t + "k";
+}
+
+juce::String formatPeakFreq (float f)
+{
+    if (f < 1000.0f)
+        return juce::String (f, 1) + " Hz";
+
+    return juce::String (f / 1000.0f, 2) + " kHz";
+}
+
+juce::String formatDuration (float seconds)
+{
+    const int s = (int) std::round (seconds);
+    if (s < 60)
+        return juce::String (s) + " s";
+
+    return juce::String (s / 60) + ":" + juce::String (s % 60).paddedLeft ('0', 2) + " min";
 }
 
 float rangeDbFromIndex (int idx)
@@ -162,6 +181,43 @@ RogerEditor::RogerEditor (RogerProcessor& p)
     };
     addAndMakeVisible (zonesButton);
 
+    auto styleToggle = [] (juce::TextButton& b)
+    {
+        b.setClickingTogglesState (true);
+        b.setColour (juce::TextButton::buttonOnColourId, mainColour.darker (0.5f));
+    };
+
+    styleToggle (modeLiveButton);
+    styleToggle (modeAvgButton);
+    styleToggle (snapButton);
+    modeLiveButton.setRadioGroupId (1001);
+    modeAvgButton.setRadioGroupId (1001);
+    modeLiveButton.setToggleState (true, juce::dontSendNotification);
+
+    modeLiveButton.setTooltip ("Show what is playing right now.");
+    modeAvgButton.setTooltip ("Show the long-term average of the whole section. Only the moments when both tracks sound "
+                              "are counted, so collisions that repeat over time stand out.");
+    resetAvgButton.setTooltip ("Clear the long-term average and start again.");
+    snapButton.setTooltip ("Capture the current curves and keep them on screen as dashed lines, to compare before and "
+                           "after a change. Click again to remove them.");
+
+    modeLiveButton.onClick = [this] { averageMode = false; repaint(); };
+    modeAvgButton.onClick = [this] { averageMode = true; repaint(); };
+    resetAvgButton.onClick = [this] { proc.resetAverage(); };
+    snapButton.onClick = [this]
+    {
+        if (snapButton.getToggleState())
+            proc.captureSnapshot (averageMode);
+        else
+            proc.clearSnapshot();
+    };
+
+    for (auto* b : { &modeLiveButton, &modeAvgButton, &resetAvgButton, &snapButton })
+        addAndMakeVisible (*b);
+
+    snapButton.setToggleState (proc.hasSnapshot(), juce::dontSendNotification);
+    proc.getSnapshot (snap);
+
     settingsButton.setTooltip ("Text size, and options for the frequency solo (Shift + click and hold on the graph).");
     settingsButton.onClick = [this] { showSettingsMenu(); };
     addAndMakeVisible (settingsButton);
@@ -170,7 +226,6 @@ RogerEditor::RogerEditor (RogerProcessor& p)
     setResizeLimits (860, 560, 2000, 1200);
     setSize (1100, 720);
 
-    lastTick = juce::Time::getMillisecondCounterHiRes();
     startTimerHz (30);
 }
 
@@ -219,11 +274,8 @@ void RogerEditor::addCombo (juce::ComboBox& c, juce::Label& l, const juce::Strin
 
 void RogerEditor::timerCallback()
 {
-    const double now = juce::Time::getMillisecondCounterHiRes();
-    const float dt = (float) ((now - lastTick) * 0.001);
-    lastTick = now;
-
-    proc.updateAnalysis (dt);
+    // the analysis runs on its own thread; here we only fetch the latest results
+    proc.getSnapshot (snap);
     repaint();
 }
 
@@ -234,6 +286,32 @@ void RogerEditor::resized()
     brandArea = r.removeFromBottom (px (18.0f));
     headerArea = r.removeFromTop (px (46.0f));
     r.removeFromTop (6);
+
+    {
+        auto tb = headerArea;
+        tb.removeFromLeft (px (200.0f));
+        const int gap = px (6.0f);
+        int widths[4] = { px (60.0f), px (88.0f), px (66.0f), px (100.0f) };
+        int total = widths[0] + widths[1] + widths[2] + widths[3] + 4 * gap;
+
+        if (total > tb.getWidth() && total > 0) // not enough room: shrink the buttons
+        {
+            const float f = (float) tb.getWidth() / (float) total;
+            for (auto& w : widths)
+                w = (int) ((float) w * f);
+            total = tb.getWidth();
+        }
+
+        auto row = tb.removeFromRight (total);
+        row = row.withSizeKeepingCentre (row.getWidth(), px (30.0f));
+        modeLiveButton.setBounds (row.removeFromLeft (widths[0]));
+        row.removeFromLeft (gap);
+        modeAvgButton.setBounds (row.removeFromLeft (widths[1]));
+        row.removeFromLeft (gap * 3);
+        resetAvgButton.setBounds (row.removeFromLeft (widths[2]));
+        row.removeFromLeft (gap);
+        snapButton.setBounds (row.removeFromLeft (widths[3]));
+    }
 
     if (showZones)
     {
@@ -279,6 +357,7 @@ void RogerEditor::loadSettings()
     textScalePercent = pf.getIntValue ("textScale", 130);
     soloSourceIndex = juce::jlimit (0, 2, pf.getIntValue ("soloSource", 0));
     soloBwIndex = juce::jlimit (0, 2, pf.getIntValue ("soloBandwidth", 1));
+    showPeaks = pf.getBoolValue ("showPeaks", true);
 
     // snap to a known preset
     int best = 0;
@@ -298,6 +377,7 @@ void RogerEditor::saveSettings() const
     pf.setValue ("textScale", textScalePercent);
     pf.setValue ("soloSource", soloSourceIndex);
     pf.setValue ("soloBandwidth", soloBwIndex);
+    pf.setValue ("showPeaks", showPeaks);
     pf.saveIfNeeded();
 }
 
@@ -332,6 +412,7 @@ void RogerEditor::showSettingsMenu()
     menu.addSubMenu ("Text size", textMenu);
     menu.addSubMenu ("Solo listens to", sourceMenu);
     menu.addSubMenu ("Solo bandwidth", bwMenu);
+    menu.addItem (400, "Show peak labels (frequency, note, cents)", true, showPeaks);
 
     juce::Component::SafePointer<RogerEditor> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (settingsButton).withMinimumWidth (px (230.0f)),
@@ -353,6 +434,10 @@ void RogerEditor::handleSettingsResult (int result)
     {
         soloSourceIndex = juce::jlimit (0, 2, result - 200);
         proc.setSoloSource (soloSourceIndex);
+    }
+    else if (result == 400)
+    {
+        showPeaks = ! showPeaks;
     }
     else if (result >= 300 && result < 400)
     {
@@ -483,11 +568,13 @@ void RogerEditor::paint (juce::Graphics& g)
 {
     g.fillAll (bgColour);
 
-    const auto& eng = proc.getEngine();
-    const auto& A = eng.getMainCurve();
-    const auto& B = eng.getSideCurve();
-    const auto& S = eng.getSeverity();
     constexpr int N = SpectrumEngine::numPoints;
+    const auto& A = averageMode ? snap.avgMain : snap.main;
+    const auto& B = averageMode ? snap.avgSide : snap.side;
+    const auto& S = averageMode ? snap.avgSeverity : snap.severity;
+    const auto& zones = averageMode ? snap.zonesAvg : snap.zonesLive;
+    const auto& peaksA = averageMode ? snap.peaksAvgMain : snap.peaksLiveMain;
+    const auto& peaksB = averageMode ? snap.peaksAvgSide : snap.peaksLiveSide;
 
     const float maxDb = 0.0f;
     const float minDb = -rangeDbFromIndex ((int) proc.apvts.getRawParameterValue ("range")->load());
@@ -607,7 +694,8 @@ void RogerEditor::paint (juce::Graphics& g)
 
     // ---- resample the curves every ~2.5 px so they can be drawn as smooth Bezier curves
     const int nSamp = juce::jmax (8, (int) (graphArea.getWidth() / 2.5f));
-    std::vector<float> sx ((size_t) nSamp + 1), sa (sx.size()), sb (sx.size()), sm (sx.size()), ss (sx.size());
+    std::vector<float> sx ((size_t) nSamp + 1), sa (sx.size()), sb (sx.size()), sm (sx.size()), ss (sx.size()),
+        sfa (sx.size()), sfb (sx.size());
 
     for (int j = 0; j <= nSamp; ++j)
     {
@@ -619,6 +707,8 @@ void RogerEditor::paint (juce::Graphics& g)
         sa[(size_t) j] = juce::jmax (cubicAt (A, fi), SpectrumEngine::floorDb);
         sb[(size_t) j] = juce::jmax (cubicAt (B, fi), SpectrumEngine::floorDb);
         sm[(size_t) j] = juce::jmin (sa[(size_t) j], sb[(size_t) j]);
+        sfa[(size_t) j] = juce::jmax (cubicAt (snap.frozenMain, fi), SpectrumEngine::floorDb);
+        sfb[(size_t) j] = juce::jmax (cubicAt (snap.frozenSide, fi), SpectrumEngine::floorDb);
         ss[(size_t) j] = juce::jlimit (0.0f, 1.0f, linearAt (S, fi));
     }
 
@@ -664,6 +754,13 @@ void RogerEditor::paint (juce::Graphics& g)
     buildCurve (sb, curveB);
     buildCurve (sm, curveMin);
 
+    juce::Path frozenA, frozenB;
+    if (snap.hasFrozen)
+    {
+        buildCurve (sfa, frozenA);
+        buildCurve (sfb, frozenB);
+    }
+
     // ---- data (clipped to the graph)
     g.saveState();
     g.reduceClipRegion (graphArea.toNearestInt());
@@ -687,6 +784,23 @@ void RogerEditor::paint (juce::Graphics& g)
     g.setColour (sideColour);
     g.strokePath (curveB, stroke);
 
+    // snapshot: dashed copies of the captured curves, for before / after comparisons
+    if (snap.hasFrozen)
+    {
+        const float dashes[] = { 7.0f, 5.0f };
+        const juce::PathStrokeType thin (1.5f);
+        juce::Path dashed;
+
+        thin.createDashedStroke (dashed, frozenA, dashes, 2);
+        g.setColour (mainColour.brighter (0.6f).withAlpha (0.9f));
+        g.fillPath (dashed);
+
+        dashed.clear();
+        thin.createDashedStroke (dashed, frozenB, dashes, 2);
+        g.setColour (sideColour.brighter (0.6f).withAlpha (0.9f));
+        g.fillPath (dashed);
+    }
+
     // soloed frequency band
     if (soloing)
     {
@@ -701,6 +815,94 @@ void RogerEditor::paint (juce::Graphics& g)
     }
 
     g.restoreState();
+
+    // ---- main peaks: frequency, note and cents
+    if (showPeaks)
+    {
+        g.saveState();
+        g.reduceClipRegion (graphArea.toNearestInt());
+
+        std::vector<juce::Rectangle<float>> used;
+        const auto f = laf.font (12.0f);
+
+        auto drawPeaks = [&] (const std::vector<SpectrumEngine::Peak>& peaks,
+                              const std::array<float, SpectrumEngine::numPoints>& curve, juce::Colour col)
+        {
+            for (const auto& pk : peaks)
+            {
+                const float lg = std::log10 (pk.freq);
+                if (lg < viewLo || lg > viewHi)
+                    continue;
+
+                const float fi = (lg - fullLo) / (fullHi - fullLo) * (float) (N - 1);
+                const float x = xOfLog (lg);
+                const float y = yOf (cubicAt (curve, fi));
+                if (y > graphArea.getBottom() - 4.0f)
+                    continue;
+
+                const auto text = formatPeakFreq (pk.freq) + "  " + noteLabel (pk.freq);
+                const float w = textWidth (f, text) + (float) px (12.0f);
+                const float h = (float) px (18.0f);
+
+                juce::Rectangle<float> box (x - w * 0.5f, y - h - (float) px (7.0f), w, h);
+                box.setX (juce::jlimit (graphArea.getX() + 2.0f, graphArea.getRight() - w - 2.0f, box.getX()));
+                if (box.getY() < graphArea.getY() + 2.0f)
+                    box.setY (y + (float) px (7.0f));
+
+                bool overlaps = false;
+                for (const auto& u : used)
+                    overlaps = overlaps || u.intersects (box);
+                if (overlaps)
+                    continue;
+
+                used.push_back (box.expanded (2.0f));
+
+                g.setColour (col);
+                g.fillEllipse (x - 3.0f, y - 3.0f, 6.0f, 6.0f);
+                g.setColour (juce::Colour (0xd8000000));
+                g.fillRoundedRectangle (box, 4.0f);
+                g.setColour (col);
+                g.setFont (f);
+                g.drawText (text, box.toNearestInt(), juce::Justification::centred);
+            }
+        };
+
+        drawPeaks (peaksA, A, mainColour);
+        drawPeaks (peaksB, B, sideColour);
+        g.restoreState();
+    }
+
+    // ---- badges: average / snapshot
+    {
+        float bx = graphArea.getX() + 8.0f;
+        const float by = graphArea.getY() + 8.0f;
+
+        auto badge = [&] (const juce::String& text, juce::Colour bg)
+        {
+            const auto bf = laf.font (12.0f, true);
+            const float w = textWidth (bf, text) + (float) px (16.0f);
+            const float h = (float) px (20.0f);
+            g.setColour (bg);
+            g.fillRoundedRectangle (bx, by, w, h, 4.0f);
+            g.setColour (juce::Colours::white);
+            g.setFont (bf);
+            g.drawText (text, juce::Rectangle<float> (bx, by, w, h).toNearestInt(), juce::Justification::centred);
+            bx += w + 6.0f;
+        };
+
+        if (averageMode)
+            badge ("AVERAGE  " + formatDuration (snap.avgSeconds), juce::Colour (0xff2a6f97));
+
+        if (snap.hasFrozen)
+            badge (juce::String ("SNAPSHOT (") + (snap.frozenWasAverage ? "average" : "live") + ")", juce::Colour (0xff6b4fa0));
+    }
+
+    if (averageMode && snap.avgFrames == 0)
+    {
+        g.setColour (textColour);
+        g.setFont (laf.font (15.0f));
+        g.drawText ("Waiting for both tracks to sound...", graphArea.toNearestInt(), juce::Justification::centred);
+    }
 
     if (soloing)
     {
@@ -741,7 +943,7 @@ void RogerEditor::paint (juce::Graphics& g)
         g.setColour (juce::Colours::white.withAlpha (0.35f));
         g.drawVerticalLine ((int) hoverPos.x, graphArea.getY(), graphArea.getBottom());
 
-        const auto text = formatFreq (eng.getFrequency (idx))
+        const auto text = formatFreq (std::pow (10.0f, logFreqs[(size_t) idx]))
                           + "   track " + juce::String (A[(size_t) idx], 1)
                           + " dB   sidechain " + juce::String (B[(size_t) idx], 1)
                           + " dB   collision " + juce::String ((int) std::round (S[(size_t) idx] * 100.0f)) + "%";
@@ -768,9 +970,7 @@ void RogerEditor::paint (juce::Graphics& g)
 
         g.setColour (juce::Colours::white);
         g.setFont (laf.font (16.0f, true));
-        g.drawText ("OVERLAPS", p.removeFromTop ((float) px (36.0f)).reduced (12, 0).toNearestInt(), juce::Justification::centredLeft);
-
-        const auto& zones = eng.getZones();
+        g.drawText (averageMode ? "OVERLAPS - AVERAGE" : "OVERLAPS", p.removeFromTop ((float) px (36.0f)).reduced (12, 0).toNearestInt(), juce::Justification::centredLeft);
 
         if (zones.empty())
         {
@@ -781,10 +981,14 @@ void RogerEditor::paint (juce::Graphics& g)
         }
 
         const char* names[] = { "MILD", "MODERATE", "CRITICAL" };
+        const float rowH = (float) px (78.0f);
 
         for (const auto& z : zones)
         {
-            auto row = p.removeFromTop ((float) px (58.0f)).reduced (8, 3);
+            if (p.getHeight() < rowH)
+                break; // no more room (large text size): the worst zones come first
+
+            auto row = p.removeFromTop (rowH).reduced (8, 3);
             const auto col = heat (juce::jmax (z.peak, 0.45f)).withAlpha (1.0f);
 
             g.setColour (col);
@@ -796,9 +1000,38 @@ void RogerEditor::paint (juce::Graphics& g)
             g.drawText (formatFreq (z.fLo) + " - " + formatFreq (z.fHi),
                         row.removeFromTop ((float) px (26.0f)).toNearestInt(), juce::Justification::centredLeft);
 
+            // level, peak frequency and its note
+            const auto lf = laf.font (13.0f);
+            const juce::String level = names[z.level];
+            const auto line2 = fitText (lf, row.getWidth(),
+                                        { level + "  |  peak " + formatFreq (z.fPeak) + " (" + noteLabel (z.fPeak) + ")",
+                                          level + "  |  peak " + formatFreq (z.fPeak), level });
             g.setColour (col);
-            g.setFont (laf.font (13.0f));
-            g.drawText (juce::String (names[z.level]) + "  |  peak " + formatFreq (z.fPeak),
+            g.setFont (lf);
+            g.drawText (line2, row.removeFromTop ((float) px (22.0f)).toNearestInt(), juce::Justification::centredLeft);
+
+            // which track is louder in this zone (the quieter one is the one being masked)
+            juce::String dominance;
+            juce::Colour dominanceColour = textColour;
+            const float diff = z.diffDb;
+
+            if (std::abs (diff) < 1.5f)
+            {
+                dominance = "Balanced (" + juce::String (std::abs (diff), 1) + " dB apart)";
+            }
+            else if (diff > 0.0f)
+            {
+                dominance = "This track louder by " + juce::String (diff, 1) + " dB";
+                dominanceColour = mainColour;
+            }
+            else
+            {
+                dominance = "Sidechain louder by " + juce::String (-diff, 1) + " dB";
+                dominanceColour = sideColour;
+            }
+
+            g.setColour (dominanceColour);
+            g.drawText (fitText (lf, row.getWidth(), { dominance, dominance.upToFirstOccurrenceOf (" by", false, false) }),
                         row.toNearestInt(), juce::Justification::centredLeft);
         }
     }

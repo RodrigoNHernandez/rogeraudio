@@ -6,11 +6,24 @@
 
 // Pass-through analyser: audio is never modified. Input 0 = this track,
 // input 1 = sidechain (the track chosen in the host).
+class RogerProcessor;
+
+// Runs the spectrum analysis about 30 times per second, whether or not the editor is open.
+class AnalysisThread : public juce::Thread
+{
+public:
+    explicit AnalysisThread (RogerProcessor& p) : juce::Thread ("Roger analysis"), owner (p) {}
+    void run() override;
+
+private:
+    RogerProcessor& owner;
+};
+
 class RogerProcessor : public juce::AudioProcessor
 {
 public:
     RogerProcessor();
-    ~RogerProcessor() override = default;
+    ~RogerProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -37,8 +50,39 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     // Called by the editor timer (message thread)
+    // Called by the analysis thread
     void updateAnalysis (float dtSeconds);
-    const SpectrumEngine& getEngine() const noexcept { return engine; }
+
+    // Called by the editor (all thread-safe)
+    void getSnapshot (SpectrumEngine::Snapshot& out) const
+    {
+        const juce::ScopedLock sl (engineLock);
+        engine.fillSnapshot (out);
+    }
+
+    void resetAverage()
+    {
+        const juce::ScopedLock sl (engineLock);
+        engine.resetAverage();
+    }
+
+    void captureSnapshot (bool useAverage)
+    {
+        const juce::ScopedLock sl (engineLock);
+        engine.freeze (useAverage);
+    }
+
+    void clearSnapshot()
+    {
+        const juce::ScopedLock sl (engineLock);
+        engine.clearFreeze();
+    }
+
+    bool hasSnapshot() const
+    {
+        const juce::ScopedLock sl (engineLock);
+        return engine.hasFreeze();
+    }
 
     // Frequency solo (set from the editor): while active, the output is replaced by a
     // band-pass of the chosen region. source: 0 = this track + sidechain, 1 = this track, 2 = sidechain
@@ -57,7 +101,9 @@ private:
 
     SampleRing mainRing, scRing;
     SpectrumEngine engine;
-    juce::CriticalSection engineLock;
+    mutable juce::CriticalSection engineLock;
+    uint64_t lastRingPos = 0;
+    AnalysisThread analysisThread { *this };
 
     static constexpr int chunk = 2048;
     std::array<float, chunk> mono {};

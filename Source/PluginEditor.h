@@ -60,13 +60,18 @@ private:
     std::unique_ptr<ComboAttachment> smoothAtt, rangeAtt;
     juce::TextButton zonesButton { "Overlaps" };
     juce::TextButton settingsButton { "Settings" };
+    juce::TextButton modeLiveButton { "Live" }, modeAvgButton { "Average" };
+    juce::TextButton resetAvgButton { "Reset" }, snapButton { "Snapshot" };
+
+    SpectrumEngine::Snapshot snap; // latest data from the analysis thread
+    bool averageMode = false;
+    bool showPeaks = true;
 
     bool showZones = false;
 
     juce::Rectangle<float> graphArea, panelArea;
     juce::Rectangle<int> brandArea, headerArea, legendArea;
     juce::Point<float> hoverPos { -1.0f, -1.0f };
-    double lastTick = 0.0;
 
     std::array<float, SpectrumEngine::numPoints> logFreqs {};
 

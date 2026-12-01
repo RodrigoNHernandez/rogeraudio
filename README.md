@@ -12,6 +12,14 @@ inserted on overlaps in frequency with another track chosen through the sidechai
   (MILD / MODERATE / CRITICAL) and peak frequency. It is hidden by default.
 - **Zoom**: click on the graph, hold and drag **up** to zoom in / **down** to zoom out on the frequency axis
   (centred on the point you clicked). The mouse wheel also zooms. **Double-click** resets.
+- **Live / Average buttons** (top right): *Live* shows what is playing now. *Average* shows the long-term average of the
+  whole section; only the moments when both tracks sound are counted, so collisions that repeat over time stand out.
+  **Reset** clears the average. The average keeps accumulating in the background, even with the window closed.
+- **Snapshot button**: captures the current curves and keeps them on screen as dashed lines, to compare before and after
+  a change (for example an EQ cut). Click again to remove them.
+- **Peak labels**: the main spectral peaks of each track are labeled with frequency, note and cents (A4 = 440 Hz), measured
+  with a long FFT (about 1.5 Hz per bin at 48 kHz). They can be switched off in Settings.
+- **Which track dominates**: each zone in the Overlaps panel says which track is louder there and by how many dB.
 - **Frequency solo**: hold **Shift** (same key on Windows and macOS) and click on the graph, keep the mouse button
   pressed to listen only to that frequency region; move the mouse sideways to sweep. Release to go back to the normal sound.
   While soloing, the output of the track is replaced by a band-pass of the chosen region.
@@ -81,5 +89,6 @@ Company name and plugin/manufacturer codes are set in `CMakeLists.txt` (`COMPANY
 - Several sidechain buses (compare 2-4 tracks at once, depending on host support)
 - Stereo / Mid-Side analysis
 - Output level compensation for the frequency solo
+- Phase / coherence view between the two tracks (low end)
 - Freeze and compare snapshots, export the zone ranking
 - Percentile-based severity reference instead of peak (more robust to isolated peaks)

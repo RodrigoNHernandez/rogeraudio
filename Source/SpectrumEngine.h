@@ -8,7 +8,7 @@
 
 //==============================================================================
 // Lock-free single-producer ring buffer. The audio thread pushes mono samples,
-// the UI thread takes snapshots of the latest N samples.
+// the analysis thread takes snapshots of the latest N samples.
 class SampleRing
 {
 public:
@@ -29,6 +29,9 @@ public:
             dst[i] = data[(size_t) ((w - (uint64_t) n + (uint64_t) i) & mask)];
     }
 
+    // total number of samples pushed so far (lets the analysis know if new audio arrived)
+    uint64_t position() const noexcept { return writePos.load (std::memory_order_acquire); }
+
 private:
     static constexpr uint64_t mask = (uint64_t) size - 1;
     std::array<float, (size_t) size> data {};
@@ -36,23 +39,48 @@ private:
 };
 
 //==============================================================================
-// Computes two log-spaced spectra (this track / sidechain track) and a
-// per-frequency "collision severity" in [0, 1].
+// Computes two log-spaced spectra (this track / sidechain track), a per-frequency
+// collision severity in [0, 1], a long-term average of both, the ranked overlap
+// zones (with which track dominates each one) and the main spectral peaks.
 class SpectrumEngine
 {
 public:
     static constexpr int fftOrder = 13;
     static constexpr int fftSize = 1 << fftOrder;
     static constexpr int numBins = fftSize / 2 + 1;
-    static constexpr int numPoints = 1800;      // display points, 20 Hz .. 20 kHz (600 per decade)
+    static constexpr int hiOrder = 15;                 // long FFT used only for peak frequencies
+    static constexpr int hiSize = 1 << hiOrder;
+    static constexpr int hiBins = hiSize / 2 + 1;
+    static constexpr int numPoints = 1800;             // display points, 20 Hz .. 20 kHz (600 per decade)
     static constexpr float minFreq = 20.0f;
     static constexpr float maxFreq = 20000.0f;
     static constexpr float floorDb = -150.0f;
 
+    using Curve = std::array<float, numPoints>;
+
     struct Zone
     {
         float fLo = 0, fHi = 0, fPeak = 0, peak = 0, score = 0;
-        int level = 0; // 0 = leve, 1 = moderada, 2 = critica
+        float diffDb = 0;  // mean level of this track minus the sidechain track in the zone
+        int level = 0;     // 0 = mild, 1 = moderate, 2 = critical
+    };
+
+    struct Peak
+    {
+        float freq = 0, db = 0;
+    };
+
+    // Everything the editor needs, copied under a lock so the analysis can run on its own thread.
+    struct Snapshot
+    {
+        Curve main {}, side {}, severity {};
+        Curve avgMain {}, avgSide {}, avgSeverity {};
+        Curve frozenMain {}, frozenSide {};
+        bool hasFrozen = false, frozenWasAverage = false;
+        std::vector<Zone> zonesLive, zonesAvg;
+        std::vector<Peak> peaksLiveMain, peaksLiveSide, peaksAvgMain, peaksAvgSide;
+        float avgSeconds = 0.0f;
+        int avgFrames = 0;
     };
 
     SpectrumEngine();
@@ -61,10 +89,16 @@ public:
     void setParams (float slopeDbPerOct, float smoothingOctaves, float sensitivityDb, float fallDbPerSec);
     void process (const SampleRing& mainRing, const SampleRing& sideRing, float dtSeconds);
 
-    const std::array<float, numPoints>& getMainCurve() const noexcept { return curveMain; }
-    const std::array<float, numPoints>& getSideCurve() const noexcept { return curveSide; }
-    const std::array<float, numPoints>& getSeverity() const noexcept { return severity; }
-    const std::vector<Zone>& getZones() const noexcept { return zones; }
+    void resetAverage();
+    void freeze (bool useAverage);
+    void clearFreeze();
+    bool hasFreeze() const noexcept { return hasFrozen; }
+    void fillSnapshot (Snapshot& out) const;
+
+    // live results (used by the tests)
+    const std::vector<Zone>& getZones() const noexcept { return zonesLive; }
+    const std::vector<Peak>& getPeaksMain() const noexcept { return peaksLiveMain; }
+    const std::vector<Peak>& getPeaksSide() const noexcept { return peaksLiveSide; }
     float getFrequency (int i) const noexcept { return freqs[(size_t) i]; }
 
 private:
@@ -78,16 +112,29 @@ private:
 
     void rebuildMap();
     void analyse (const SampleRing& ring, std::vector<float>& power);
-    void toDisplay (const std::vector<float>& power, std::array<float, numPoints>& out);
-    void computeSeverity (float dt);
-    void findZones();
+    void toDisplay (const std::vector<float>& power, Curve& out);
+    void instantSeverity (const Curve& a, const Curve& b, Curve& out) const;
+    void findZones (const Curve& sev, const Curve& a, const Curve& b, std::vector<Zone>& out) const;
+    void accumulateAverage (float dt);
+    void computeAverage();
+    void processHiRes (const SampleRing& mainRing, const SampleRing& sideRing, bool bothActive);
+    void analyseHi (const SampleRing& ring, std::vector<float>& power);
+    void findPeaks (const std::vector<float>& power, std::vector<Peak>& out);
 
-    juce::dsp::FFT fft;
+    juce::dsp::FFT fft, fftHi;
     std::vector<float> window, timeBuf, fftBuf, powMain, powSide, prefix;
-    std::array<float, numPoints> freqs {}, newMain {}, newSide {}, curveMain {}, curveSide {}, severity {};
+    std::vector<float> hiWindow, hiTime, hiBuf, hiTmpMain, hiTmpSide, hiSmoothMain, hiSmoothSide, hiTmp, hiDb;
+    std::vector<double> hiSumMain, hiSumSide, hiPrefix;
+    Curve freqs {}, newMain {}, newSide {}, curveMain {}, curveSide {}, severity {}, instSev {};
+    Curve avgMain {}, avgSide {}, avgSeverity {}, frozenMain {}, frozenSide {};
+    std::array<double, numPoints> sumMain {}, sumSide {};
     std::array<PointMap, numPoints> pmap {};
-    std::vector<Zone> zones;
+    std::vector<Zone> zonesLive, zonesAvg;
+    std::vector<Peak> peaksLiveMain, peaksLiveSide, peaksAvgMain, peaksAvgSide;
 
     double sampleRate = 48000.0;
-    float slope = 4.5f, smoothOct = 1.0f / 6.0f, sens = 30.0f, fall = 20.0f, ampScale = 1.0f;
+    float slope = 4.5f, smoothOct = 1.0f / 6.0f, sens = 30.0f, fall = 20.0f, ampScale = 1.0f, hiAmpScale = 1.0f;
+    int avgFrames = 0, hiFrames = 0, hiCounter = 0;
+    float avgSeconds = 0.0f;
+    bool hasFrozen = false, frozenWasAverage = false, hiInitialised = false;
 };
