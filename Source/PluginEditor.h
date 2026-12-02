@@ -63,7 +63,7 @@ private:
     juce::TextButton modeLiveButton { "Live" }, modeAvgButton { "Average" };
     juce::TextButton resetAvgButton { "Reset" }, snapButton { "Snapshot" };
 
-    SpectrumEngine::Snapshot snap; // latest data from the analysis thread
+    MultiSnapshot snap; // latest data from the analysis thread (one entry per sidechain source)
     bool averageMode = false;
     bool showPeaks = true;
 

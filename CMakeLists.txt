@@ -70,4 +70,18 @@ if(ROGER_BUILD_TESTS)
     target_link_libraries(EngineTest
         PRIVATE juce::juce_dsp
         PUBLIC juce::juce_recommended_config_flags)
+
+    juce_add_console_app(ProcessorTest PRODUCT_NAME "ProcessorTest")
+    target_sources(ProcessorTest PRIVATE
+        Tests/ProcessorTest.cpp
+        Source/PluginProcessor.cpp
+        Source/PluginEditor.cpp
+        Source/SpectrumEngine.cpp)
+    target_include_directories(ProcessorTest PRIVATE Source)
+    target_compile_definitions(ProcessorTest PRIVATE
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0)
+    target_link_libraries(ProcessorTest
+        PRIVATE RogerAssets juce::juce_audio_utils juce::juce_dsp
+        PUBLIC juce::juce_recommended_config_flags)
 endif()

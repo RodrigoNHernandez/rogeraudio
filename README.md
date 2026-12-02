@@ -19,12 +19,13 @@ inserted on overlaps in frequency with another track chosen through the sidechai
   a change (for example an EQ cut). Click again to remove them.
 - **Peak labels**: the main spectral peaks of each track are labeled with frequency, note and cents (A4 = 440 Hz), measured
   with a long FFT (about 1.5 Hz per bin at 48 kHz). They can be switched off in Settings.
-- **Which track dominates**: each zone in the Overlaps panel says which track is louder there and by how many dB.
+- **Which track dominates**: each zone in the Overlaps panel says which source it collides with, which track is louder there and by how many dB.
 - **Frequency solo**: hold **Shift** (same key on Windows and macOS) and click on the graph, keep the mouse button
   pressed to listen only to that frequency region; move the mouse sideways to sweep. Release to go back to the normal sound.
   While soloing, the output of the track is replaced by a band-pass of the chosen region.
-- **Settings button** (top right): text size (100-175%), what the solo listens to (this track + sidechain / this track only /
-  sidechain only) and the solo bandwidth (1/6, 1/3 or 2/3 octave). Settings are saved for all instances.
+- **Settings button** (top right): text size (100-175%), what the solo listens to (this track + all sidechains / this track only /
+  all sidechains only / one specific sidechain, alone or with this track), the solo bandwidth (1/6, 1/3 or 2/3 octave) and the
+  peak labels. Settings are saved for all instances.
 - Hovering the graph shows frequency, level of each track and collision %.
 - Hover any control to get a tooltip explaining it.
 
@@ -60,7 +61,8 @@ cmake --build build --config Release
 The VST3 ends up in `build/Roger_artefacts/Release/VST3/`. The workflow `.github/workflows/build.yml`
 builds for Windows and macOS on every push; get the plugin from *Actions -> Artifacts*.
 
-Offline engine test (synthetic signals): `cmake -B build -DROGER_BUILD_TESTS=ON && cmake --build build --target EngineTest`.
+Offline tests (synthetic signals): `cmake -B build -DROGER_BUILD_TESTS=ON && cmake --build build --target EngineTest ProcessorTest`
+(`EngineTest` checks the analysis, `ProcessorTest` runs the whole plugin processor with several sidechain inputs).
 
 ### Install
 
@@ -70,10 +72,14 @@ Offline engine test (synthetic signals): `cmake -B build -DROGER_BUILD_TESTS=ON 
 
 ## Sidechain in the host
 
-This version takes **one sidechain source at a time** (the most compatible option across hosts); change the source to compare with another track.
+Roger has **up to four sidechain inputs** (Sidechain 1 to 4), so this track can be compared with several other tracks at once.
+Enable the plugin's sidechain input in your DAW and choose which track feeds it; the exact steps are different in every DAW
+(see its manual under "sidechain").
 
-- **Cubase**: insert the plugin, enable its Side-Chain button and pick the source track.
-- **Ableton Live (11 or later)**: unfold the device's sidechain section and pick the track under "Audio From".
+- Any DAW that supports plugin sidechains can feed **Sidechain 1**.
+- **Several sources at once** only works in DAWs that let you enable more than one sidechain input on a plugin. If yours offers
+  just one, compare one source at a time and use the Snapshot button to keep the earlier comparison on screen.
+- Every source is drawn in its own color (1 magenta, 2 orange, 3 green, 4 yellow) and gets its own collision measurement.
 
 ## Fonts
 
@@ -86,7 +92,6 @@ Company name and plugin/manufacturer codes are set in `CMakeLists.txt` (`COMPANY
 
 ## Ideas for next versions
 
-- Several sidechain buses (compare 2-4 tracks at once, depending on host support)
 - Stereo / Mid-Side analysis
 - Output level compensation for the frequency solo
 - Phase / coherence view between the two tracks (low end)

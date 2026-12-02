@@ -10,7 +10,9 @@ const juce::Colour bgColour { 0xff0f1318 };
 const juce::Colour gridColour { 0xff232b33 };
 const juce::Colour textColour { 0xff8c99a6 };
 const juce::Colour mainColour { 0xff4fc3f7 };  // this track
-const juce::Colour sideColour { 0xffe040fb };  // sidechain track
+const juce::Colour sideColour { 0xffe040fb };  // sidechain track 1
+const juce::Colour sourceColours[kNumSources] = { juce::Colour (0xffe040fb), juce::Colour (0xffffb74d),
+                                                  juce::Colour (0xffaed581), juce::Colour (0xffffee58) };
 
 const float fullLo = std::log10 (SpectrumEngine::minFreq);
 const float fullHi = std::log10 (SpectrumEngine::maxFreq);
@@ -19,7 +21,6 @@ constexpr float minSpan = 0.12f; // smallest visible window, in decades
 constexpr int textScalePresets[] = { 100, 115, 130, 150, 175 };
 const char* const textScaleNames[] = { "Small (100%)", "Medium (115%)", "Large (130%)",
                                        "Extra large (150%)", "Huge (175%)" };
-const char* const soloSourceNames[] = { "This track + Sidechain", "This track only", "Sidechain only" };
 constexpr float soloBwTable[] = { 1.0f / 6.0f, 1.0f / 3.0f, 2.0f / 3.0f };
 const char* const soloBwNames[] = { "Narrow (1/6 octave)", "Medium (1/3 octave)", "Wide (2/3 octave)" };
 
@@ -218,7 +219,7 @@ RogerEditor::RogerEditor (RogerProcessor& p)
     snapButton.setToggleState (proc.hasSnapshot(), juce::dontSendNotification);
     proc.getSnapshot (snap);
 
-    settingsButton.setTooltip ("Text size, and options for the frequency solo (Shift + click and hold on the graph).");
+    settingsButton.setTooltip ("Text size, peak labels, and options for the frequency solo (Shift + click and hold on the graph).");
     settingsButton.onClick = [this] { showSettingsMenu(); };
     addAndMakeVisible (settingsButton);
 
@@ -355,7 +356,13 @@ void RogerEditor::loadSettings()
     juce::PropertiesFile pf (settingsOptions());
 
     textScalePercent = pf.getIntValue ("textScale", 130);
-    soloSourceIndex = juce::jlimit (0, 2, pf.getIntValue ("soloSource", 0));
+    soloSourceIndex = pf.getIntValue ("soloSource", 0);
+    {
+        const int c = soloSourceIndex;
+        const bool valid = c == 0 || c == 1 || c == 2 || (c >= 10 && c < 10 + kNumSources) || (c >= 20 && c < 20 + kNumSources);
+        if (! valid)
+            soloSourceIndex = 0;
+    }
     soloBwIndex = juce::jlimit (0, 2, pf.getIntValue ("soloBandwidth", 1));
     showPeaks = pf.getBoolValue ("showPeaks", true);
 
@@ -400,8 +407,14 @@ void RogerEditor::showSettingsMenu()
         textMenu.addItem (100 + i, textScaleNames[i], true, textScalePercent == textScalePresets[i]);
 
     juce::PopupMenu sourceMenu;
-    for (int i = 0; i < 3; ++i)
-        sourceMenu.addItem (200 + i, soloSourceNames[i], true, soloSourceIndex == i);
+    sourceMenu.addItem (200, "This track + all sidechains", true, soloSourceIndex == 0);
+    sourceMenu.addItem (201, "This track only", true, soloSourceIndex == 1);
+    sourceMenu.addItem (202, "All sidechains only", true, soloSourceIndex == 2);
+    sourceMenu.addSeparator();
+    for (int k = 0; k < kNumSources; ++k)
+        sourceMenu.addItem (200 + 10 + k, "This track + Sidechain " + juce::String (k + 1), true, soloSourceIndex == 10 + k);
+    for (int k = 0; k < kNumSources; ++k)
+        sourceMenu.addItem (200 + 20 + k, "Sidechain " + juce::String (k + 1) + " only", true, soloSourceIndex == 20 + k);
 
     juce::PopupMenu bwMenu;
     for (int i = 0; i < 3; ++i)
@@ -432,7 +445,7 @@ void RogerEditor::handleSettingsResult (int result)
     }
     else if (result >= 200 && result < 300)
     {
-        soloSourceIndex = juce::jlimit (0, 2, result - 200);
+        soloSourceIndex = result - 200;
         proc.setSoloSource (soloSourceIndex);
     }
     else if (result == 400)
@@ -569,12 +582,30 @@ void RogerEditor::paint (juce::Graphics& g)
     g.fillAll (bgColour);
 
     constexpr int N = SpectrumEngine::numPoints;
-    const auto& A = averageMode ? snap.avgMain : snap.main;
-    const auto& B = averageMode ? snap.avgSide : snap.side;
-    const auto& S = averageMode ? snap.avgSeverity : snap.severity;
-    const auto& zones = averageMode ? snap.zonesAvg : snap.zonesLive;
-    const auto& peaksA = averageMode ? snap.peaksAvgMain : snap.peaksLiveMain;
-    const auto& peaksB = averageMode ? snap.peaksAvgSide : snap.peaksLiveSide;
+    using Curve = SpectrumEngine::Curve;
+
+    // Sidechain sources in use: source 1 is always present, the others only when the host enabled that input.
+    std::vector<int> act;
+    for (int k = 0; k < kNumSources; ++k)
+        if (snap.enabled[(size_t) k])
+            act.push_back (k);
+
+    const int nAct = (int) act.size();
+    const auto& s0 = snap.src[0];
+
+    auto sideOf = [&] (int k) -> const Curve& { const auto& s = snap.src[(size_t) k]; return averageMode ? s.avgSide : s.side; };
+    auto sevOf = [&] (int k) -> const Curve& { const auto& s = snap.src[(size_t) k]; return averageMode ? s.avgSeverity : s.severity; };
+    auto peaksSideOf = [&] (int k) -> const std::vector<SpectrumEngine::Peak>&
+    {
+        const auto& s = snap.src[(size_t) k];
+        return averageMode ? s.peaksAvgSide : s.peaksLiveSide;
+    };
+    auto labelOf = [&] (int k) { return nAct == 1 ? juce::String ("Sidechain") : "Sidechain " + juce::String (k + 1); };
+    auto shortLabelOf = [&] (int k) { return nAct == 1 ? juce::String ("SC") : "SC" + juce::String (k + 1); };
+    auto colourOf = [&] (int k) { return sourceColours[(size_t) k]; };
+
+    const Curve& A = averageMode ? s0.avgMain : s0.main;
+    const auto& peaksA = averageMode ? s0.peaksAvgMain : s0.peaksLiveMain;
 
     const float maxDb = 0.0f;
     const float minDb = -rangeDbFromIndex ((int) proc.apvts.getRawParameterValue ("range")->load());
@@ -587,22 +618,33 @@ void RogerEditor::paint (juce::Graphics& g)
     // ---- legend, status and hint
     {
         const int ly = legendArea.getY(), lh = legendArea.getHeight();
-        const int lx = (int) graphArea.getX();
+        int x = (int) graphArea.getX();
+        const auto lf = laf.font (15.0f);
 
-        g.setFont (laf.font (15.0f));
-        g.setColour (mainColour);
-        g.fillRoundedRectangle ((float) lx, (float) ly + (float) lh * 0.5f - 2.0f, (float) px (16.0f), 4.0f, 2.0f);
-        g.drawText ("This track", lx + px (22.0f), ly, px (100.0f), lh, juce::Justification::centredLeft);
-        g.setColour (sideColour);
-        g.fillRoundedRectangle ((float) (lx + px (130.0f)), (float) ly + (float) lh * 0.5f - 2.0f, (float) px (16.0f), 4.0f, 2.0f);
-        g.drawText ("Sidechain", lx + px (152.0f), ly, px (96.0f), lh, juce::Justification::centredLeft);
+        auto legendItem = [&] (const juce::String& text, juce::Colour c)
+        {
+            g.setColour (c);
+            g.fillRoundedRectangle ((float) x, (float) ly + (float) lh * 0.5f - 2.0f, (float) px (16.0f), 4.0f, 2.0f);
+            const int tw = (int) textWidth (lf, text) + px (6.0f);
+            g.setFont (lf);
+            g.drawText (text, x + px (22.0f), ly, tw, lh, juce::Justification::centredLeft);
+            x += px (22.0f) + tw + px (14.0f);
+        };
 
-        const int msgX = lx + px (256.0f);
+        legendItem ("This track", mainColour);
+        for (int k : act)
+            legendItem (labelOf (k), colourOf (k));
+
+        const int msgX = x + px (6.0f);
         const float msgW = (float) (settingsButton.getX() - px (10.0f) - msgX);
 
         if (msgW > 40.0f)
         {
-            if (proc.getSidechainPeak() < 0.00003f)
+            bool anySignal = false;
+            for (int k : act)
+                anySignal = anySignal || proc.getSidechainPeak (k) >= 0.00003f;
+
+            if (! anySignal)
             {
                 const auto f = laf.font (14.0f);
                 const auto msg = fitText (f, msgW, { "No sidechain signal - enable it and pick the source track in your DAW",
@@ -694,22 +736,33 @@ void RogerEditor::paint (juce::Graphics& g)
 
     // ---- resample the curves every ~2.5 px so they can be drawn as smooth Bezier curves
     const int nSamp = juce::jmax (8, (int) (graphArea.getWidth() / 2.5f));
-    std::vector<float> sx ((size_t) nSamp + 1), sa (sx.size()), sb (sx.size()), sm (sx.size()), ss (sx.size()),
-        sfa (sx.size()), sfb (sx.size());
+    const size_t nPts = (size_t) nSamp + 1;
+    std::vector<float> sx (nPts), sa (nPts), sfa (nPts), smax (nPts);
+    std::vector<std::vector<float>> sb ((size_t) nAct, std::vector<float> (nPts)), sm = sb, ss = sb, sfb = sb;
 
     for (int j = 0; j <= nSamp; ++j)
     {
         const float frac = (float) j / (float) nSamp;
         const float lg = vLo + frac * span;
         const float fi = (lg - fullLo) / (fullHi - fullLo) * (float) (N - 1);
+        const size_t J = (size_t) j;
 
-        sx[(size_t) j] = graphArea.getX() + frac * graphArea.getWidth();
-        sa[(size_t) j] = juce::jmax (cubicAt (A, fi), SpectrumEngine::floorDb);
-        sb[(size_t) j] = juce::jmax (cubicAt (B, fi), SpectrumEngine::floorDb);
-        sm[(size_t) j] = juce::jmin (sa[(size_t) j], sb[(size_t) j]);
-        sfa[(size_t) j] = juce::jmax (cubicAt (snap.frozenMain, fi), SpectrumEngine::floorDb);
-        sfb[(size_t) j] = juce::jmax (cubicAt (snap.frozenSide, fi), SpectrumEngine::floorDb);
-        ss[(size_t) j] = juce::jlimit (0.0f, 1.0f, linearAt (S, fi));
+        sx[J] = graphArea.getX() + frac * graphArea.getWidth();
+        sa[J] = juce::jmax (cubicAt (A, fi), SpectrumEngine::floorDb);
+        sfa[J] = juce::jmax (cubicAt (s0.frozenMain, fi), SpectrumEngine::floorDb);
+
+        float mx = 0.0f;
+        for (int a = 0; a < nAct; ++a)
+        {
+            const int k = act[(size_t) a];
+            const size_t Aa = (size_t) a;
+            sb[Aa][J] = juce::jmax (cubicAt (sideOf (k), fi), SpectrumEngine::floorDb);
+            sm[Aa][J] = juce::jmin (sa[J], sb[Aa][J]);
+            ss[Aa][J] = juce::jlimit (0.0f, 1.0f, linearAt (sevOf (k), fi));
+            sfb[Aa][J] = juce::jmax (cubicAt (snap.src[(size_t) k].frozenSide, fi), SpectrumEngine::floorDb);
+            mx = juce::jmax (mx, ss[Aa][J]);
+        }
+        smax[J] = mx;
     }
 
     auto buildCurve = [&] (const std::vector<float>& ys, juce::Path& p)
@@ -738,27 +791,29 @@ void RogerEditor::paint (juce::Graphics& g)
         return p;
     };
 
-    // horizontal gradient following the collision severity along the frequency axis
-    auto severityGradient = [&] (float alphaScale)
+    // horizontal gradient following a collision severity along the frequency axis
+    auto severityGradient = [&] (const std::vector<float>& sev, float alphaScale)
     {
-        juce::ColourGradient grad (heatFade (ss.front(), alphaScale), sx.front(), 0.0f,
-                                   heatFade (ss.back(), alphaScale), sx.back(), 0.0f, false);
+        juce::ColourGradient grad (heatFade (sev.front(), alphaScale), sx.front(), 0.0f,
+                                   heatFade (sev.back(), alphaScale), sx.back(), 0.0f, false);
         const int step = juce::jmax (1, nSamp / 90);
         for (int j = step; j < nSamp; j += step)
-            grad.addColour ((double) j / (double) nSamp, heatFade (ss[(size_t) j], alphaScale));
+            grad.addColour ((double) j / (double) nSamp, heatFade (sev[(size_t) j], alphaScale));
         return grad;
     };
 
-    juce::Path curveA, curveB, curveMin;
+    juce::Path curveA, frozenA;
+    std::vector<juce::Path> curveB ((size_t) nAct), curveMin ((size_t) nAct), frozenB ((size_t) nAct);
     buildCurve (sa, curveA);
-    buildCurve (sb, curveB);
-    buildCurve (sm, curveMin);
-
-    juce::Path frozenA, frozenB;
-    if (snap.hasFrozen)
-    {
+    if (s0.hasFrozen)
         buildCurve (sfa, frozenA);
-        buildCurve (sfb, frozenB);
+
+    for (int a = 0; a < nAct; ++a)
+    {
+        buildCurve (sb[(size_t) a], curveB[(size_t) a]);
+        buildCurve (sm[(size_t) a], curveMin[(size_t) a]);
+        if (s0.hasFrozen)
+            buildCurve (sfb[(size_t) a], frozenB[(size_t) a]);
     }
 
     // ---- data (clipped to the graph)
@@ -769,23 +824,35 @@ void RogerEditor::paint (juce::Graphics& g)
     g.setGradientFill (juce::ColourGradient::vertical (mainColour.withAlpha (0.28f), graphArea.getY(),
                                                        mainColour.withAlpha (0.02f), graphArea.getBottom()));
     g.fillPath (closeToBottom (curveA));
-    g.setGradientFill (juce::ColourGradient::vertical (sideColour.withAlpha (0.28f), graphArea.getY(),
-                                                       sideColour.withAlpha (0.02f), graphArea.getBottom()));
-    g.fillPath (closeToBottom (curveB));
 
-    // overlap: everything under BOTH curves, coloured by collision severity
-    g.setGradientFill (severityGradient (1.0f));
-    g.fillPath (closeToBottom (curveMin));
+    const float fillAlpha = nAct > 1 ? 0.18f : 0.28f;
+    for (int a = 0; a < nAct; ++a)
+    {
+        const auto c = colourOf (act[(size_t) a]);
+        g.setGradientFill (juce::ColourGradient::vertical (c.withAlpha (fillAlpha), graphArea.getY(),
+                                                           c.withAlpha (0.02f), graphArea.getBottom()));
+        g.fillPath (closeToBottom (curveB[(size_t) a]));
+    }
+
+    // overlap of this track with each source: the area under BOTH curves, coloured by collision severity
+    for (int a = 0; a < nAct; ++a)
+    {
+        g.setGradientFill (severityGradient (ss[(size_t) a], 1.0f));
+        g.fillPath (closeToBottom (curveMin[(size_t) a]));
+    }
 
     // lines
     const juce::PathStrokeType stroke (1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
     g.setColour (mainColour);
     g.strokePath (curveA, stroke);
-    g.setColour (sideColour);
-    g.strokePath (curveB, stroke);
+    for (int a = 0; a < nAct; ++a)
+    {
+        g.setColour (colourOf (act[(size_t) a]));
+        g.strokePath (curveB[(size_t) a], stroke);
+    }
 
     // snapshot: dashed copies of the captured curves, for before / after comparisons
-    if (snap.hasFrozen)
+    if (s0.hasFrozen)
     {
         const float dashes[] = { 7.0f, 5.0f };
         const juce::PathStrokeType thin (1.5f);
@@ -795,10 +862,13 @@ void RogerEditor::paint (juce::Graphics& g)
         g.setColour (mainColour.brighter (0.6f).withAlpha (0.9f));
         g.fillPath (dashed);
 
-        dashed.clear();
-        thin.createDashedStroke (dashed, frozenB, dashes, 2);
-        g.setColour (sideColour.brighter (0.6f).withAlpha (0.9f));
-        g.fillPath (dashed);
+        for (int a = 0; a < nAct; ++a)
+        {
+            dashed.clear();
+            thin.createDashedStroke (dashed, frozenB[(size_t) a], dashes, 2);
+            g.setColour (colourOf (act[(size_t) a]).brighter (0.6f).withAlpha (0.9f));
+            g.fillPath (dashed);
+        }
     }
 
     // soloed frequency band
@@ -825,8 +895,7 @@ void RogerEditor::paint (juce::Graphics& g)
         std::vector<juce::Rectangle<float>> used;
         const auto f = laf.font (12.0f);
 
-        auto drawPeaks = [&] (const std::vector<SpectrumEngine::Peak>& peaks,
-                              const std::array<float, SpectrumEngine::numPoints>& curve, juce::Colour col)
+        auto drawPeaks = [&] (const std::vector<SpectrumEngine::Peak>& peaks, const Curve& curve, juce::Colour col)
         {
             for (const auto& pk : peaks)
             {
@@ -868,7 +937,9 @@ void RogerEditor::paint (juce::Graphics& g)
         };
 
         drawPeaks (peaksA, A, mainColour);
-        drawPeaks (peaksB, B, sideColour);
+        for (int k : act)
+            drawPeaks (peaksSideOf (k), sideOf (k), colourOf (k));
+
         g.restoreState();
     }
 
@@ -891,17 +962,24 @@ void RogerEditor::paint (juce::Graphics& g)
         };
 
         if (averageMode)
-            badge ("AVERAGE  " + formatDuration (snap.avgSeconds), juce::Colour (0xff2a6f97));
+            badge ("AVERAGE  " + formatDuration (s0.avgSeconds), juce::Colour (0xff2a6f97));
 
-        if (snap.hasFrozen)
-            badge (juce::String ("SNAPSHOT (") + (snap.frozenWasAverage ? "average" : "live") + ")", juce::Colour (0xff6b4fa0));
+        if (s0.hasFrozen)
+            badge (juce::String ("SNAPSHOT (") + (s0.frozenWasAverage ? "average" : "live") + ")", juce::Colour (0xff6b4fa0));
     }
 
-    if (averageMode && snap.avgFrames == 0)
+    if (averageMode)
     {
-        g.setColour (textColour);
-        g.setFont (laf.font (15.0f));
-        g.drawText ("Waiting for both tracks to sound...", graphArea.toNearestInt(), juce::Justification::centred);
+        bool anyFrames = false;
+        for (int k : act)
+            anyFrames = anyFrames || snap.src[(size_t) k].avgFrames > 0;
+
+        if (! anyFrames)
+        {
+            g.setColour (textColour);
+            g.setFont (laf.font (15.0f));
+            g.drawText ("Waiting for both tracks to sound...", graphArea.toNearestInt(), juce::Justification::centred);
+        }
     }
 
     if (soloing)
@@ -920,7 +998,7 @@ void RogerEditor::paint (juce::Graphics& g)
         g.drawText (label, box.toNearestInt(), juce::Justification::centred);
     }
 
-    // ---- severity strip under the axis labels
+    // ---- severity strip under the axis labels (the worst collision among all sources)
     {
         const auto strip = juce::Rectangle<float> (graphArea.getX(), graphArea.getBottom() + (float) px (22.0f),
                                                    graphArea.getWidth(), (float) px (10.0f));
@@ -929,7 +1007,7 @@ void RogerEditor::paint (juce::Graphics& g)
 
         g.saveState();
         g.reduceClipRegion (strip.toNearestInt());
-        g.setGradientFill (severityGradient (1.4f));
+        g.setGradientFill (severityGradient (smax, 1.4f));
         g.fillRect (strip);
         g.restoreState();
     }
@@ -943,10 +1021,15 @@ void RogerEditor::paint (juce::Graphics& g)
         g.setColour (juce::Colours::white.withAlpha (0.35f));
         g.drawVerticalLine ((int) hoverPos.x, graphArea.getY(), graphArea.getBottom());
 
-        const auto text = formatFreq (std::pow (10.0f, logFreqs[(size_t) idx]))
-                          + "   track " + juce::String (A[(size_t) idx], 1)
-                          + " dB   sidechain " + juce::String (B[(size_t) idx], 1)
-                          + " dB   collision " + juce::String ((int) std::round (S[(size_t) idx] * 100.0f)) + "%";
+        auto text = formatFreq (std::pow (10.0f, logFreqs[(size_t) idx])) + "   track " + juce::String (A[(size_t) idx], 1) + " dB";
+        float worst = 0.0f;
+        for (int k : act)
+        {
+            text << "   " << (nAct == 1 ? juce::String ("sidechain") : shortLabelOf (k)) << " "
+                 << juce::String (sideOf (k)[(size_t) idx], 1) << " dB";
+            worst = juce::jmax (worst, sevOf (k)[(size_t) idx]);
+        }
+        text << "   collision " << juce::String ((int) std::round (worst * 100.0f)) << "%";
 
         const auto f = laf.font (14.0f);
         const float bw = textWidth (f, text) + (float) px (20.0f);
@@ -970,9 +1053,19 @@ void RogerEditor::paint (juce::Graphics& g)
 
         g.setColour (juce::Colours::white);
         g.setFont (laf.font (16.0f, true));
-        g.drawText (averageMode ? "OVERLAPS - AVERAGE" : "OVERLAPS", p.removeFromTop ((float) px (36.0f)).reduced (12, 0).toNearestInt(), juce::Justification::centredLeft);
+        g.drawText (averageMode ? "OVERLAPS - AVERAGE" : "OVERLAPS", p.removeFromTop ((float) px (36.0f)).reduced (12, 0).toNearestInt(),
+                    juce::Justification::centredLeft);
 
-        if (zones.empty())
+        // zones of every source, worst first
+        struct ZoneRow { SpectrumEngine::Zone z; int source; };
+        std::vector<ZoneRow> rows;
+        for (int k : act)
+            for (const auto& z : (averageMode ? snap.src[(size_t) k].zonesAvg : snap.src[(size_t) k].zonesLive))
+                rows.push_back ({ z, k });
+
+        std::sort (rows.begin(), rows.end(), [] (const ZoneRow& a, const ZoneRow& b) { return a.z.score > b.z.score; });
+
+        if (rows.empty())
         {
             g.setColour (textColour);
             g.setFont (laf.font (14.0f));
@@ -983,11 +1076,12 @@ void RogerEditor::paint (juce::Graphics& g)
         const char* names[] = { "MILD", "MODERATE", "CRITICAL" };
         const float rowH = (float) px (78.0f);
 
-        for (const auto& z : zones)
+        for (const auto& r : rows)
         {
             if (p.getHeight() < rowH)
                 break; // no more room (large text size): the worst zones come first
 
+            const auto& z = r.z;
             auto row = p.removeFromTop (rowH).reduced (8, 3);
             const auto col = heat (juce::jmax (z.peak, 0.45f)).withAlpha (1.0f);
 
@@ -1010,29 +1104,37 @@ void RogerEditor::paint (juce::Graphics& g)
             g.setFont (lf);
             g.drawText (line2, row.removeFromTop ((float) px (22.0f)).toNearestInt(), juce::Justification::centredLeft);
 
-            // which track is louder in this zone (the quieter one is the one being masked)
-            juce::String dominance;
-            juce::Colour dominanceColour = textColour;
+            // which track is louder in this zone, and against which source (the quieter one is being masked)
             const float diff = z.diffDb;
+            const auto L = labelOf (r.source);
+            const auto S = shortLabelOf (r.source);
+            const auto d = juce::String (std::abs (diff), 1);
+            juce::String v1, v2, v3;
+            juce::Colour dominanceColour = textColour;
 
             if (std::abs (diff) < 1.5f)
             {
-                dominance = "Balanced (" + juce::String (std::abs (diff), 1) + " dB apart)";
+                v1 = "Balanced vs " + L + " (" + d + " dB apart)";
+                v2 = "Balanced vs " + S;
+                v3 = "Balanced";
             }
             else if (diff > 0.0f)
             {
-                dominance = "This track louder by " + juce::String (diff, 1) + " dB";
+                v1 = "This track louder than " + L + " by " + d + " dB";
+                v2 = "This track +" + d + " dB vs " + S;
+                v3 = "+" + d + " dB (this track)";
                 dominanceColour = mainColour;
             }
             else
             {
-                dominance = "Sidechain louder by " + juce::String (-diff, 1) + " dB";
-                dominanceColour = sideColour;
+                v1 = L + " louder by " + d + " dB";
+                v2 = S + " +" + d + " dB";
+                v3 = v2;
+                dominanceColour = colourOf (r.source);
             }
 
             g.setColour (dominanceColour);
-            g.drawText (fitText (lf, row.getWidth(), { dominance, dominance.upToFirstOccurrenceOf (" by", false, false) }),
-                        row.toNearestInt(), juce::Justification::centredLeft);
+            g.drawText (fitText (lf, row.getWidth(), { v1, v2, v3 }), row.toNearestInt(), juce::Justification::centredLeft);
         }
     }
 

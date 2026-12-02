@@ -1,13 +1,28 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+auto RogerProcessor::makeBuses() -> BusesProperties
+{
+    auto b = BusesProperties()
+                 .withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                 .withOutput ("Output", juce::AudioChannelSet::stereo(), true);
+
+    for (int k = 0; k < kNumSources; ++k)
+        b = b.withInput ("Sidechain " + juce::String (k + 1), juce::AudioChannelSet::stereo(), false);
+
+    return b;
+}
+
 RogerProcessor::RogerProcessor()
-    : AudioProcessor (BusesProperties()
-                          .withInput ("Input", juce::AudioChannelSet::stereo(), true)
-                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
-                          .withInput ("Sidechain", juce::AudioChannelSet::stereo(), false)),
+    : AudioProcessor (makeBuses()),
       apvts (*this, nullptr, "STATE", createLayout())
 {
+    for (int k = 0; k < kNumSources; ++k)
+    {
+        scPeak[(size_t) k].store (0.0f);
+        scEnabled[(size_t) k].store (false);
+    }
+
     analysisThread.startThread (juce::Thread::Priority::low);
 }
 
@@ -62,7 +77,8 @@ void RogerProcessor::prepareToPlay (double sampleRate, int)
 {
     {
         const juce::ScopedLock sl (engineLock);
-        engine.prepare (sampleRate);
+        for (auto& e : engines)
+            e.prepare (sampleRate);
     }
 
     currentSampleRate = sampleRate;
@@ -84,9 +100,9 @@ bool RogerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
     if (mainIn != juce::AudioChannelSet::mono() && mainIn != juce::AudioChannelSet::stereo())
         return false;
 
-    if (layouts.inputBuses.size() > 1)
+    for (int k = 1; k < layouts.inputBuses.size(); ++k)
     {
-        const auto sc = layouts.getChannelSet (true, 1);
+        const auto sc = layouts.getChannelSet (true, k);
         if (! sc.isDisabled() && sc != juce::AudioChannelSet::mono() && sc != juce::AudioChannelSet::stereo())
             return false;
     }
@@ -142,24 +158,29 @@ void RogerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         mainPeak.store (juce::jmax (p, mainPeak.load() * 0.9f));
     }
 
-    auto* sc = getBus (true, 1);
+    for (int k = 0; k < kNumSources; ++k)
+    {
+        auto* sc = getBus (true, 1 + k);
+        const bool on = sc != nullptr && sc->isEnabled() && sc->getNumberOfChannels() > 0;
+        scEnabled[(size_t) k].store (on);
 
-    if (sc != nullptr && sc->isEnabled() && sc->getNumberOfChannels() > 0)
-    {
-        auto scBus = getBusBuffer (buffer, true, 1);
-        const float p = pushMono (scBus, scRing);
-        scPeak.store (juce::jmax (p, scPeak.load() * 0.9f));
-    }
-    else
-    {
-        int left = buffer.getNumSamples();
-        while (left > 0)
+        if (on)
         {
-            const int c = juce::jmin (chunk, left);
-            scRing.push (zeros.data(), c);
-            left -= c;
+            auto scBus = getBusBuffer (buffer, true, 1 + k);
+            const float p = pushMono (scBus, scRings[(size_t) k]);
+            scPeak[(size_t) k].store (juce::jmax (p, scPeak[(size_t) k].load() * 0.9f));
         }
-        scPeak.store (0.0f);
+        else
+        {
+            int left = buffer.getNumSamples();
+            while (left > 0)
+            {
+                const int c = juce::jmin (chunk, left);
+                scRings[(size_t) k].push (zeros.data(), c);
+                left -= c;
+            }
+            scPeak[(size_t) k].store (0.0f);
+        }
     }
 
     // Audio passes through untouched, except while the editor is soloing a frequency.
@@ -185,19 +206,33 @@ void RogerProcessor::processSolo (juce::AudioBuffer<float>& buffer)
     soloWasActive = active;
 
     auto* mainBus = getBus (true, 0);
-    auto* scBus = getBus (true, 1);
     const int mainCh = juce::jmin (2, mainBus != nullptr ? mainBus->getNumberOfChannels() : 0);
-    const bool scOn = scBus != nullptr && scBus->isEnabled() && scBus->getNumberOfChannels() > 0;
-    const int scCh = scOn ? scBus->getNumberOfChannels() : 0;
-
     if (mainCh == 0)
         return;
 
     const int mainStart = getChannelIndexInProcessBlockBuffer (true, 0, 0);
-    const int scStart = scOn ? getChannelIndexInProcessBlockBuffer (true, 1, 0) : 0;
+
+    // which sources to listen to (see setSoloSource)
     const int source = soloSource.load();
-    const bool useMain = source != 2;
-    const bool useSide = scOn && source != 1;
+    bool useMain = true;
+    std::array<bool, kNumSources> wanted {};
+
+    if (source == 0)                          { wanted.fill (true); }
+    else if (source == 1)                     { }
+    else if (source == 2)                     { useMain = false; wanted.fill (true); }
+    else if (source >= 10 && source < 10 + kNumSources) { wanted[(size_t) (source - 10)] = true; }
+    else if (source >= 20 && source < 20 + kNumSources) { useMain = false; wanted[(size_t) (source - 20)] = true; }
+
+    std::array<bool, kNumSources> useSide {};
+    std::array<int, kNumSources> scCh {}, scStart {};
+    for (int k = 0; k < kNumSources; ++k)
+    {
+        auto* sc = getBus (true, 1 + k);
+        const bool on = sc != nullptr && sc->isEnabled() && sc->getNumberOfChannels() > 0;
+        useSide[(size_t) k] = on && wanted[(size_t) k];
+        scCh[(size_t) k] = on ? sc->getNumberOfChannels() : 0;
+        scStart[(size_t) k] = on ? getChannelIndexInProcessBlockBuffer (true, 1 + k, 0) : 0;
+    }
 
     // glide the centre frequency towards the target once per block, so sweeping does not click
     soloFreqNow += (soloFreq.load() - soloFreqNow) * 0.4f;
@@ -225,8 +260,12 @@ void RogerProcessor::processSolo (juce::AudioBuffer<float>& buffer)
             if (useMain)
                 wet += bands[(size_t) ch].process (dry);
 
-            if (useSide)
-                wet += bands[(size_t) (2 + ch)].process (buffer.getReadPointer (scStart + juce::jmin (ch, scCh - 1))[i]);
+            for (int k = 0; k < kNumSources; ++k)
+                if (useSide[(size_t) k])
+                {
+                    const float x = buffer.getReadPointer (scStart[(size_t) k] + juce::jmin (ch, scCh[(size_t) k] - 1))[i];
+                    wet += bands[(size_t) (2 + 2 * k + ch)].process (x);
+                }
 
             out[i] = dry + (wet - dry) * soloGainNow;
         }
@@ -246,11 +285,20 @@ void RogerProcessor::updateAnalysis (float dtSeconds)
         return;
     lastRingPos = pos;
 
-    engine.setParams (apvts.getRawParameterValue ("slope")->load(),
-                      smoothTable[idx],
-                      apvts.getRawParameterValue ("sens")->load(),
-                      apvts.getRawParameterValue ("fall")->load());
-    engine.process (mainRing, scRing, dtSeconds);
+    const float slopeDb = apvts.getRawParameterValue ("slope")->load();
+    const float sensDb = apvts.getRawParameterValue ("sens")->load();
+    const float fallDb = apvts.getRawParameterValue ("fall")->load();
+
+    for (int k = 0; k < kNumSources; ++k)
+    {
+        // source 1 is always analysed (it also provides the spectrum of this track);
+        // the others only while the host has that sidechain input enabled
+        if (k > 0 && ! scEnabled[(size_t) k].load())
+            continue;
+
+        engines[(size_t) k].setParams (slopeDb, smoothTable[idx], sensDb, fallDb);
+        engines[(size_t) k].process (mainRing, scRings[(size_t) k], dtSeconds);
+    }
 }
 
 juce::AudioProcessorEditor* RogerProcessor::createEditor()

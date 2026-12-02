@@ -4,9 +4,18 @@
 #include "SpectrumEngine.h"
 #include "BandIsolator.h"
 
-// Pass-through analyser: audio is never modified. Input 0 = this track,
-// input 1 = sidechain (the track chosen in the host).
+// Pass-through analyser. Input 0 = this track; inputs 1..4 = up to four sidechain sources
+// (how many can be used depends on the host). The audio is only changed by the frequency solo.
+constexpr int kNumSources = 4;
+
 class RogerProcessor;
+
+// Results for every sidechain source, copied under a lock for the editor.
+struct MultiSnapshot
+{
+    std::array<SpectrumEngine::Snapshot, kNumSources> src;
+    std::array<bool, kNumSources> enabled {}; // source 0 is always shown
+};
 
 // Runs the spectrum analysis about 30 times per second, whether or not the editor is open.
 class AnalysisThread : public juce::Thread
@@ -54,53 +63,63 @@ public:
     void updateAnalysis (float dtSeconds);
 
     // Called by the editor (all thread-safe)
-    void getSnapshot (SpectrumEngine::Snapshot& out) const
+    void getSnapshot (MultiSnapshot& out) const
     {
         const juce::ScopedLock sl (engineLock);
-        engine.fillSnapshot (out);
+        for (int k = 0; k < kNumSources; ++k)
+        {
+            engines[(size_t) k].fillSnapshot (out.src[(size_t) k]);
+            out.enabled[(size_t) k] = (k == 0) || scEnabled[(size_t) k].load();
+        }
     }
 
     void resetAverage()
     {
         const juce::ScopedLock sl (engineLock);
-        engine.resetAverage();
+        for (auto& e : engines)
+            e.resetAverage();
     }
 
     void captureSnapshot (bool useAverage)
     {
         const juce::ScopedLock sl (engineLock);
-        engine.freeze (useAverage);
+        for (auto& e : engines)
+            e.freeze (useAverage);
     }
 
     void clearSnapshot()
     {
         const juce::ScopedLock sl (engineLock);
-        engine.clearFreeze();
+        for (auto& e : engines)
+            e.clearFreeze();
     }
 
     bool hasSnapshot() const
     {
         const juce::ScopedLock sl (engineLock);
-        return engine.hasFreeze();
+        return engines[0].hasFreeze();
     }
 
-    // Frequency solo (set from the editor): while active, the output is replaced by a
-    // band-pass of the chosen region. source: 0 = this track + sidechain, 1 = this track, 2 = sidechain
+    // Frequency solo (set from the editor): while active, the output is replaced by a band-pass of
+    // the chosen region. source: 0 = this track + all sidechains, 1 = this track only, 2 = all sidechains only,
+    // 10 + k = this track + sidechain k, 20 + k = sidechain k only (k = 0..3)
     void setSolo (bool active, float freqHz) noexcept { soloFreq.store (freqHz); soloActive.store (active); }
     void setSoloSource (int source) noexcept { soloSource.store (source); }
     void setSoloBandwidth (float octaves) noexcept { soloBwOct.store (octaves); }
     float getSoloBandwidth() const noexcept { return soloBwOct.load(); }
 
-    float getSidechainPeak() const noexcept { return scPeak.load(); }
+    float getSidechainPeak (int k) const noexcept { return scPeak[(size_t) k].load(); }
     float getMainPeak() const noexcept { return mainPeak.load(); }
 
     juce::AudioProcessorValueTreeState apvts;
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    static BusesProperties makeBuses();
 
-    SampleRing mainRing, scRing;
-    SpectrumEngine engine;
+    SampleRing mainRing;
+    std::array<SampleRing, kNumSources> scRings;
+    std::array<SpectrumEngine, kNumSources> engines; // one analysis per (this track, source k) pair
     mutable juce::CriticalSection engineLock;
     uint64_t lastRingPos = 0;
     AnalysisThread analysisThread { *this };
@@ -111,13 +130,15 @@ private:
 
     void processSolo (juce::AudioBuffer<float>& buffer);
 
-    std::atomic<float> scPeak { 0.0f }, mainPeak { 0.0f };
+    std::array<std::atomic<float>, kNumSources> scPeak {};
+    std::array<std::atomic<bool>, kNumSources> scEnabled {};
+    std::atomic<float> mainPeak { 0.0f };
 
     // frequency solo
     std::atomic<bool> soloActive { false };
     std::atomic<float> soloFreq { 1000.0f }, soloBwOct { 1.0f / 3.0f };
     std::atomic<int> soloSource { 0 };
-    std::array<BandIsolator, 4> bands; // 0/1 = this track L/R, 2/3 = sidechain L/R
+    std::array<BandIsolator, 2 + 2 * kNumSources> bands; // 0/1 = this track L/R, then L/R of each sidechain
     double currentSampleRate = 48000.0;
     float soloGainNow = 0.0f, soloFreqNow = 1000.0f;
     bool soloWasActive = false;
