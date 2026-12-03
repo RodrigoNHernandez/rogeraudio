@@ -14,6 +14,8 @@ const juce::Colour sideColour { 0xffe040fb };  // sidechain track 1
 const juce::Colour sourceColours[kNumSources] = { juce::Colour (0xffe040fb), juce::Colour (0xffffb74d),
                                                   juce::Colour (0xffaed581), juce::Colour (0xffffee58) };
 
+const juce::Colour refColour { 0xfff5d76e };   // reference curve
+
 const float fullLo = std::log10 (SpectrumEngine::minFreq);
 const float fullHi = std::log10 (SpectrumEngine::maxFreq);
 constexpr float minSpan = 0.12f; // smallest visible window, in decades
@@ -137,6 +139,87 @@ float linearAt (const std::array<float, SpectrumEngine::numPoints>& a, float fi)
     const float t = fi - (float) i;
     return a[(size_t) i] * (1.0f - t) + a[(size_t) (i + 1)] * t;
 }
+
+// ---- reference comparison helpers: difference between the mix and the reference (mix - reference)
+constexpr float toleranceDb = 3.0f;
+
+float pointFrequency (int i)
+{
+    return SpectrumEngine::minFreq * std::pow (SpectrumEngine::maxFreq / SpectrumEngine::minFreq,
+                                               (float) i / (float) (SpectrumEngine::numPoints - 1));
+}
+
+// smoothed difference per display point; valid[i] is false where either curve has no data
+void computeDiff (const SpectrumEngine::Curve& mix, const SpectrumEngine::Curve& ref,
+                  std::array<float, SpectrumEngine::numPoints>& d, std::array<bool, SpectrumEngine::numPoints>& valid)
+{
+    constexpr int N = SpectrumEngine::numPoints;
+    constexpr int w = 6;
+
+    for (int i = 0; i < N; ++i)
+    {
+        float sum = 0.0f;
+        int count = 0;
+        for (int j = juce::jmax (0, i - w); j <= juce::jmin (N - 1, i + w); ++j)
+            if (mix[(size_t) j] > -140.0f && ref[(size_t) j] > -140.0f)
+            {
+                sum += mix[(size_t) j] - ref[(size_t) j];
+                ++count;
+            }
+
+        valid[(size_t) i] = count > w;
+        d[(size_t) i] = count > 0 ? sum / (float) count : 0.0f;
+    }
+}
+
+struct DiffZone
+{
+    float fLo = 0, fHi = 0, mean = 0, score = 0;
+};
+
+std::vector<DiffZone> findDiffZones (const std::array<float, SpectrumEngine::numPoints>& d,
+                                     const std::array<bool, SpectrumEngine::numPoints>& valid)
+{
+    constexpr int N = SpectrumEngine::numPoints;
+    std::vector<DiffZone> zones;
+    int i = 0;
+
+    while (i < N)
+    {
+        if (! valid[(size_t) i] || std::abs (d[(size_t) i]) < toleranceDb)
+        {
+            ++i;
+            continue;
+        }
+
+        const bool positive = d[(size_t) i] > 0.0f;
+        int j = i;
+        double sum = 0.0, score = 0.0;
+        while (j < N && valid[(size_t) j] && std::abs (d[(size_t) j]) >= toleranceDb && (d[(size_t) j] > 0.0f) == positive)
+        {
+            sum += (double) d[(size_t) j];
+            score += (double) (std::abs (d[(size_t) j]) - toleranceDb);
+            ++j;
+        }
+
+        if (j - i >= 30) // at least about 1/6 octave
+        {
+            DiffZone z;
+            z.fLo = pointFrequency (i);
+            z.fHi = pointFrequency (j - 1);
+            z.mean = (float) (sum / (double) (j - i));
+            z.score = (float) score;
+            zones.push_back (z);
+        }
+
+        i = j;
+    }
+
+    std::sort (zones.begin(), zones.end(), [] (const DiffZone& a, const DiffZone& b) { return a.score > b.score; });
+    if (zones.size() > 5)
+        zones.resize (5);
+    return zones;
+}
 } // namespace
 
 //==============================================================================
@@ -170,6 +253,10 @@ RogerEditor::RogerEditor (RogerProcessor& p)
     addSlider (fallSlider, fallLabel, "Decay",
                "How fast the curves fall after a peak, in dB per second. Low = peaks stay visible longer.",
                "fall", fallAtt);
+    addCombo (channelBox, channelLabel, "Channel",
+              "Which part of the stereo signal is analysed. Mid (L+R) is what both channels share and is the same as mono; "
+              "Side (L-R) is what differs between left and right. Use Side to find overlaps in the stereo width.",
+              "channel", channelAtt);
 
     zonesButton.setClickingTogglesState (true);
     zonesButton.setColour (juce::TextButton::buttonOnColourId, mainColour.darker (0.5f));
@@ -217,6 +304,64 @@ RogerEditor::RogerEditor (RogerProcessor& p)
         addAndMakeVisible (*b);
 
     snapButton.setToggleState (proc.hasSnapshot(), juce::dontSendNotification);
+
+    // ---- reference comparison (mix against a reference song)
+    referenceButton.setClickingTogglesState (true);
+    referenceButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff9a6b2a));
+    referenceButton.setTooltip ("Compare this track with a reference song: tonal balance difference, level-matched by loudness (LUFS).");
+    referenceButton.onClick = [this]
+    {
+        referenceMode = referenceButton.getToggleState();
+        zonesButton.setEnabled (! referenceMode);
+        resized();
+        repaint();
+    };
+    addAndMakeVisible (referenceButton);
+
+    loadRefButton.setTooltip ("Choose an audio file (WAV, AIFF, FLAC...) as the reference. Roger measures its loudness and its average spectrum.");
+    loadRefButton.onClick = [this] { chooseReferenceFile(); };
+    clearRefButton.setTooltip ("Remove the reference.");
+    clearRefButton.onClick = [this] { proc.clearReference(); };
+
+    matchButton.setTooltip ("Level-match the reference to your mix: play your mix for a while, then press Match. "
+                            "Only used with the 'press Match' mode.");
+    matchButton.onClick = [this]
+    {
+        if (snap.lufsIntegrated > -69.0f && snap.reference.valid)
+            proc.setMatchOffset (snap.lufsIntegrated - snap.reference.lufs);
+    };
+
+    matchModeBox.addItem ("To mix (auto)", 1);
+    matchModeBox.addItem ("To mix (press Match)", 2);
+    matchModeBox.addItem ("Both to -14 LUFS", 3);
+    matchModeBox.addItem ("Both to -16 LUFS", 4);
+    matchModeBox.addItem ("Both to -23 LUFS", 5);
+    matchModeBox.setSelectedId (matchMode + 1, juce::dontSendNotification);
+    matchModeBox.setTooltip ("How the levels are matched before comparing. Auto keeps the reference at the loudness of your mix; "
+                             "press Match does it once; the last three bring both to a target loudness (display only).");
+    matchModeBox.onChange = [this]
+    {
+        matchMode = matchModeBox.getSelectedId() - 1;
+        matchButton.setEnabled (matchMode == 1);
+        saveSettings();
+    };
+    matchButton.setEnabled (matchMode == 1);
+
+    refGainSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    refGainSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, px (72.0f), px (22.0f));
+    refGainSlider.setRange (-24.0, 24.0, 0.1);
+    refGainSlider.setDoubleClickReturnValue (true, 0.0);
+    refGainSlider.setTextValueSuffix (" dB");
+    refGainSlider.setValue (proc.getRefGain(), juce::dontSendNotification);
+    refGainSlider.setColour (juce::Slider::thumbColourId, refColour);
+    refGainSlider.setColour (juce::Slider::trackColourId, refColour.withAlpha (0.5f));
+    refGainSlider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white);
+    refGainSlider.setColour (juce::Slider::textBoxOutlineColourId, gridColour);
+    refGainSlider.setTooltip ("Manual gain of the reference curve, on top of the level matching. Double-click to reset.");
+    refGainSlider.onValueChange = [this] { proc.setRefGain ((float) refGainSlider.getValue()); };
+
+    for (auto* c : std::initializer_list<juce::Component*> { &loadRefButton, &clearRefButton, &matchButton, &matchModeBox, &refGainSlider })
+        addChildComponent (*c); // hidden until the Reference mode is on
     proc.getSnapshot (snap);
 
     settingsButton.setTooltip ("Text size, peak labels, and options for the frequency solo (Shift + click and hold on the graph).");
@@ -292,8 +437,8 @@ void RogerEditor::resized()
         auto tb = headerArea;
         tb.removeFromLeft (px (200.0f));
         const int gap = px (6.0f);
-        int widths[4] = { px (60.0f), px (88.0f), px (66.0f), px (100.0f) };
-        int total = widths[0] + widths[1] + widths[2] + widths[3] + 4 * gap;
+        int widths[5] = { px (60.0f), px (88.0f), px (66.0f), px (100.0f), px (104.0f) };
+        int total = widths[0] + widths[1] + widths[2] + widths[3] + widths[4] + 8 * gap;
 
         if (total > tb.getWidth() && total > 0) // not enough room: shrink the buttons
         {
@@ -312,11 +457,13 @@ void RogerEditor::resized()
         resetAvgButton.setBounds (row.removeFromLeft (widths[2]));
         row.removeFromLeft (gap);
         snapButton.setBounds (row.removeFromLeft (widths[3]));
+        row.removeFromLeft (gap * 3);
+        referenceButton.setBounds (row.removeFromLeft (widths[4]));
     }
 
-    if (showZones)
+    if (showZones || referenceMode)
     {
-        panelArea = r.removeFromRight (px (260.0f)).toFloat();
+        panelArea = r.removeFromRight (px (referenceMode ? 290.0f : 260.0f)).toFloat();
         r.removeFromRight (10);
     }
     else
@@ -327,7 +474,7 @@ void RogerEditor::resized()
     auto controls = r.removeFromBottom (px (62.0f));
     r.removeFromBottom (8);
 
-    const int colW = controls.getWidth() / 5;
+    const int colW = controls.getWidth() / 6;
     auto place = [&] (juce::Label& l, juce::Component& c)
     {
         auto cell = controls.removeFromLeft (colW).reduced (4, 0);
@@ -339,6 +486,7 @@ void RogerEditor::resized()
     place (rangeLabel, rangeBox);
     place (sensLabel, sensSlider);
     place (fallLabel, fallSlider);
+    place (channelLabel, channelBox);
 
     legendArea = r.removeFromTop (px (28.0f));
     auto legendRow = legendArea;
@@ -347,6 +495,8 @@ void RogerEditor::resized()
     settingsButton.setBounds (legendRow.removeFromRight (px (104.0f)).reduced (0, 1));
 
     graphArea = r.withTrimmedLeft (px (42.0f)).withTrimmedBottom (px (40.0f)).toFloat();
+
+    layoutReferencePanel();
 }
 
 //==============================================================================
@@ -365,6 +515,7 @@ void RogerEditor::loadSettings()
     }
     soloBwIndex = juce::jlimit (0, 2, pf.getIntValue ("soloBandwidth", 1));
     showPeaks = pf.getBoolValue ("showPeaks", true);
+    matchMode = juce::jlimit (0, 4, pf.getIntValue ("matchMode", 0));
 
     // snap to a known preset
     int best = 0;
@@ -385,6 +536,7 @@ void RogerEditor::saveSettings() const
     pf.setValue ("soloSource", soloSourceIndex);
     pf.setValue ("soloBandwidth", soloBwIndex);
     pf.setValue ("showPeaks", showPeaks);
+    pf.setValue ("matchMode", matchMode);
     pf.saveIfNeeded();
 }
 
@@ -393,7 +545,7 @@ void RogerEditor::applyTextScale()
     laf.setScale ((float) textScalePercent / 100.0f);
     sendLookAndFeelChange();
 
-    for (auto* s : { &slopeSlider, &sensSlider, &fallSlider })
+    for (auto* s : { &slopeSlider, &sensSlider, &fallSlider, &refGainSlider })
         s->setTextBoxStyle (juce::Slider::TextBoxRight, false, px (72.0f), px (22.0f));
 
     resized();
@@ -585,9 +737,10 @@ void RogerEditor::paint (juce::Graphics& g)
     using Curve = SpectrumEngine::Curve;
 
     // Sidechain sources in use: source 1 is always present, the others only when the host enabled that input.
+    const bool refView = referenceMode;
     std::vector<int> act;
     for (int k = 0; k < kNumSources; ++k)
-        if (snap.enabled[(size_t) k])
+        if (! refView && snap.enabled[(size_t) k])
             act.push_back (k);
 
     const int nAct = (int) act.size();
@@ -604,7 +757,10 @@ void RogerEditor::paint (juce::Graphics& g)
     auto shortLabelOf = [&] (int k) { return nAct == 1 ? juce::String ("SC") : "SC" + juce::String (k + 1); };
     auto colourOf = [&] (int k) { return sourceColours[(size_t) k]; };
 
-    const Curve& A = averageMode ? s0.avgMain : s0.main;
+    // Reference view: the mix and the reference curve, both already level-matched
+    Curve mixCurve {}, refCurve {};
+    const bool refOk = refView && buildRefArrays (mixCurve, refCurve);
+    const Curve& A = refView ? mixCurve : (averageMode ? s0.avgMain : s0.main);
     const auto& peaksA = averageMode ? s0.peaksAvgMain : s0.peaksLiveMain;
 
     const float maxDb = 0.0f;
@@ -631,23 +787,32 @@ void RogerEditor::paint (juce::Graphics& g)
             x += px (22.0f) + tw + px (14.0f);
         };
 
-        legendItem ("This track", mainColour);
-        for (int k : act)
-            legendItem (labelOf (k), colourOf (k));
+        legendItem (refView ? "Mix" : "This track", mainColour);
+        if (refView)
+        {
+            if (snap.reference.valid)
+                legendItem ("Reference", refColour);
+        }
+        else
+        {
+            for (int k : act)
+                legendItem (labelOf (k), colourOf (k));
+        }
 
         const int msgX = x + px (6.0f);
         const float msgW = (float) (settingsButton.getX() - px (10.0f) - msgX);
 
         if (msgW > 40.0f)
         {
-            bool anySignal = false;
+            bool anySignal = refView && snap.lufsMomentary > -69.0f;
             for (int k : act)
                 anySignal = anySignal || proc.getSidechainPeak (k) >= 0.00003f;
 
             if (! anySignal)
             {
                 const auto f = laf.font (14.0f);
-                const auto msg = fitText (f, msgW, { "No sidechain signal - enable it and pick the source track in your DAW",
+                const auto msg = refView ? fitText (f, msgW, { "No signal - play your mix", "No signal" })
+                                         : fitText (f, msgW, { "No sidechain signal - enable it and pick the source track in your DAW",
                                                      "No sidechain signal - enable it in your DAW",
                                                      "No sidechain signal" });
                 g.setColour (juce::Colour (0xffff8a65));
@@ -737,7 +902,7 @@ void RogerEditor::paint (juce::Graphics& g)
     // ---- resample the curves every ~2.5 px so they can be drawn as smooth Bezier curves
     const int nSamp = juce::jmax (8, (int) (graphArea.getWidth() / 2.5f));
     const size_t nPts = (size_t) nSamp + 1;
-    std::vector<float> sx (nPts), sa (nPts), sfa (nPts), smax (nPts);
+    std::vector<float> sx (nPts), sa (nPts), sfa (nPts), smax (nPts), sref (nPts);
     std::vector<std::vector<float>> sb ((size_t) nAct, std::vector<float> (nPts)), sm = sb, ss = sb, sfb = sb;
 
     for (int j = 0; j <= nSamp; ++j)
@@ -750,6 +915,8 @@ void RogerEditor::paint (juce::Graphics& g)
         sx[J] = graphArea.getX() + frac * graphArea.getWidth();
         sa[J] = juce::jmax (cubicAt (A, fi), SpectrumEngine::floorDb);
         sfa[J] = juce::jmax (cubicAt (s0.frozenMain, fi), SpectrumEngine::floorDb);
+        if (refOk)
+            sref[J] = juce::jmax (cubicAt (refCurve, fi), SpectrumEngine::floorDb);
 
         float mx = 0.0f;
         for (int a = 0; a < nAct; ++a)
@@ -761,6 +928,11 @@ void RogerEditor::paint (juce::Graphics& g)
             ss[Aa][J] = juce::jlimit (0.0f, 1.0f, linearAt (sevOf (k), fi));
             sfb[Aa][J] = juce::jmax (cubicAt (snap.src[(size_t) k].frozenSide, fi), SpectrumEngine::floorDb);
             mx = juce::jmax (mx, ss[Aa][J]);
+        }
+        if (refOk)
+        {
+            const bool have = sa[J] > -140.0f && sref[J] > -140.0f;
+            mx = have ? juce::jlimit (0.0f, 1.0f, (std::abs (sa[J] - sref[J]) - toleranceDb) / 6.0f) : 0.0f;
         }
         smax[J] = mx;
     }
@@ -791,6 +963,14 @@ void RogerEditor::paint (juce::Graphics& g)
         return p;
     };
 
+    auto closeToTop = [&] (juce::Path p)
+    {
+        p.lineTo (sx.back(), graphArea.getY());
+        p.lineTo (sx.front(), graphArea.getY());
+        p.closeSubPath();
+        return p;
+    };
+
     // horizontal gradient following a collision severity along the frequency axis
     auto severityGradient = [&] (const std::vector<float>& sev, float alphaScale)
     {
@@ -805,6 +985,20 @@ void RogerEditor::paint (juce::Graphics& g)
     juce::Path curveA, frozenA;
     std::vector<juce::Path> curveB ((size_t) nAct), curveMin ((size_t) nAct), frozenB ((size_t) nAct);
     buildCurve (sa, curveA);
+
+    juce::Path refPath, tolUpper, tolLower;
+    if (refOk)
+    {
+        buildCurve (sref, refPath);
+        std::vector<float> up (nPts), lo (nPts);
+        for (size_t j = 0; j < nPts; ++j)
+        {
+            up[j] = sref[j] + toleranceDb;
+            lo[j] = sref[j] - toleranceDb;
+        }
+        buildCurve (up, tolUpper);
+        buildCurve (lo, tolLower);
+    }
     if (s0.hasFrozen)
         buildCurve (sfa, frozenA);
 
@@ -841,6 +1035,30 @@ void RogerEditor::paint (juce::Graphics& g)
         g.fillPath (closeToBottom (curveMin[(size_t) a]));
     }
 
+    if (refOk)
+    {
+        // tolerance band around the reference
+        g.saveState();
+        g.reduceClipRegion (closeToTop (tolLower));
+        g.setColour (juce::Colours::white.withAlpha (0.08f));
+        g.fillPath (closeToBottom (tolUpper));
+        g.restoreState();
+
+        // where the mix has MORE than the reference: between the two curves, mix above
+        g.saveState();
+        g.reduceClipRegion (closeToTop (refPath));
+        g.setColour (juce::Colour (0xffe5603a).withAlpha (0.40f));
+        g.fillPath (closeToBottom (curveA));
+        g.restoreState();
+
+        // where the mix has LESS than the reference: between the two curves, mix below
+        g.saveState();
+        g.reduceClipRegion (closeToBottom (refPath));
+        g.setColour (juce::Colour (0xff3b8fd9).withAlpha (0.40f));
+        g.fillPath (closeToTop (curveA));
+        g.restoreState();
+    }
+
     // lines
     const juce::PathStrokeType stroke (1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
     g.setColour (mainColour);
@@ -851,8 +1069,14 @@ void RogerEditor::paint (juce::Graphics& g)
         g.strokePath (curveB[(size_t) a], stroke);
     }
 
+    if (refOk)
+    {
+        g.setColour (refColour);
+        g.strokePath (refPath, stroke);
+    }
+
     // snapshot: dashed copies of the captured curves, for before / after comparisons
-    if (s0.hasFrozen)
+    if (s0.hasFrozen && ! refView)
     {
         const float dashes[] = { 7.0f, 5.0f };
         const juce::PathStrokeType thin (1.5f);
@@ -962,15 +1186,18 @@ void RogerEditor::paint (juce::Graphics& g)
         };
 
         if (averageMode)
-            badge ("AVERAGE  " + formatDuration (s0.avgSeconds), juce::Colour (0xff2a6f97));
+            badge ("AVERAGE  " + formatDuration (refView ? s0.mixAvgSeconds : s0.avgSeconds), juce::Colour (0xff2a6f97));
 
         if (s0.hasFrozen)
             badge (juce::String ("SNAPSHOT (") + (s0.frozenWasAverage ? "average" : "live") + ")", juce::Colour (0xff6b4fa0));
+
+        if (snap.channelMode == 1)
+            badge ("SIDE", juce::Colour (0xff7b5ea7));
     }
 
     if (averageMode)
     {
-        bool anyFrames = false;
+        bool anyFrames = refView && s0.mixAvgFrames > 0;
         for (int k : act)
             anyFrames = anyFrames || snap.src[(size_t) k].avgFrames > 0;
 
@@ -978,7 +1205,7 @@ void RogerEditor::paint (juce::Graphics& g)
         {
             g.setColour (textColour);
             g.setFont (laf.font (15.0f));
-            g.drawText ("Waiting for both tracks to sound...", graphArea.toNearestInt(), juce::Justification::centred);
+            g.drawText (refView ? "Waiting for your mix to sound..." : "Waiting for both tracks to sound...", graphArea.toNearestInt(), juce::Justification::centred);
         }
     }
 
@@ -1029,7 +1256,11 @@ void RogerEditor::paint (juce::Graphics& g)
                  << juce::String (sideOf (k)[(size_t) idx], 1) << " dB";
             worst = juce::jmax (worst, sevOf (k)[(size_t) idx]);
         }
-        text << "   collision " << juce::String ((int) std::round (worst * 100.0f)) << "%";
+        if (refOk)
+            text << "   reference " << juce::String (refCurve[(size_t) idx], 1) << " dB   difference "
+                 << juce::String (A[(size_t) idx] - refCurve[(size_t) idx], 1) << " dB";
+        else if (! refView)
+            text << "   collision " << juce::String ((int) std::round (worst * 100.0f)) << "%";
 
         const auto f = laf.font (14.0f);
         const float bw = textWidth (f, text) + (float) px (20.0f);
@@ -1044,8 +1275,12 @@ void RogerEditor::paint (juce::Graphics& g)
         g.drawText (text, box.toNearestInt(), juce::Justification::centred);
     }
 
-    // ---- overlap zones panel (only when opened with the button)
-    if (showZones)
+    // ---- side panel: reference comparison, or the overlap zones (only when opened with the button)
+    if (refView)
+    {
+        paintReferencePanel (g);
+    }
+    else if (showZones)
     {
         auto p = panelArea;
         g.setColour (juce::Colour (0xff151b22));
@@ -1147,4 +1382,268 @@ void RogerEditor::paint (juce::Graphics& g)
     g.setColour (textColour.withAlpha (0.7f));
     g.setFont (laf.font (13.0f));
     g.drawText ("Roger  -  Roher Audio", brandArea, juce::Justification::centredRight);
+
+    // loudness of this track: momentary, short-term and integrated (since the last Reset)
+    auto lufsText = [] (float v) { return v < -100.0f ? juce::String ("--") : juce::String (v, 1); };
+    g.drawText ("LUFS    M " + lufsText (snap.lufsMomentary) + "     S " + lufsText (snap.lufsShortTerm)
+                    + "     I " + lufsText (snap.lufsIntegrated),
+                brandArea, juce::Justification::centredLeft);
+}
+
+//==============================================================================
+// Reference comparison
+void RogerEditor::chooseReferenceFile()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Choose a reference track", juce::File(),
+                                                   "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3;*.m4a");
+
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [&p = proc] (const juce::FileChooser& fc)
+                          {
+                              const auto f = fc.getResult();
+                              if (f.existsAsFile())
+                                  p.loadReferenceFile (f);
+                          });
+}
+
+// gain (dB) added to the mix curve and to the reference curve so both are at the same loudness
+void RogerEditor::computeOffsets (float& mixOffset, float& refOffset) const
+{
+    const float refLufs = snap.reference.lufs, mixLufs = snap.lufsIntegrated;
+    const bool mixKnown = mixLufs > -69.0f;
+    const float manual = proc.getRefGain();
+    mixOffset = 0.0f;
+
+    switch (matchMode)
+    {
+        case 0:  refOffset = (mixKnown ? mixLufs - refLufs : 0.0f) + manual; break;      // to mix, automatic
+        case 1:  refOffset = proc.getMatchOffset() + manual; break;                        // to mix, when Match is pressed
+        default:
+        {
+            const float target = matchMode == 2 ? -14.0f : (matchMode == 3 ? -16.0f : -23.0f);
+            mixOffset = mixKnown ? target - mixLufs : 0.0f;
+            refOffset = (target - refLufs) + manual;
+            break;
+        }
+    }
+}
+
+bool RogerEditor::buildRefArrays (SpectrumEngine::Curve& mix, SpectrumEngine::Curve& ref) const
+{
+    float mixOffset = 0.0f, refOffset = 0.0f;
+    computeOffsets (mixOffset, refOffset);
+
+    const auto& s0 = snap.src[0];
+    const auto& mixSrc = averageMode ? s0.mixAvg : s0.main;
+    const auto& refSrc = snap.channelMode == 1 ? snap.reference.side : snap.reference.mid;
+
+    for (int i = 0; i < SpectrumEngine::numPoints; ++i)
+    {
+        const auto I = (size_t) i;
+        mix[I] = mixSrc[I] <= SpectrumEngine::floorDb + 1.0f ? SpectrumEngine::floorDb : mixSrc[I] + mixOffset;
+        ref[I] = refSrc[I] <= SpectrumEngine::floorDb + 1.0f ? SpectrumEngine::floorDb : refSrc[I] + refOffset;
+    }
+
+    return snap.reference.valid;
+}
+
+void RogerEditor::layoutReferencePanel()
+{
+    const bool visible = referenceMode;
+    for (auto* c : std::initializer_list<juce::Component*> { &loadRefButton, &clearRefButton, &matchButton, &matchModeBox, &refGainSlider })
+        c->setVisible (visible);
+
+    if (! visible)
+        return;
+
+    auto p = panelArea.toNearestInt().reduced (px (10.0f), 0);
+    p.removeFromTop (px (36.0f)); // title
+
+    auto row = p.removeFromTop (px (30.0f));
+    const int half = (row.getWidth() - 6) / 2;
+    loadRefButton.setBounds (row.removeFromLeft (half));
+    row.removeFromLeft (6);
+    clearRefButton.setBounds (row);
+    p.removeFromTop (px (4.0f));
+
+    refInfoArea = p.removeFromTop (px (88.0f));
+
+    matchModeBox.setBounds (p.removeFromTop (px (28.0f)));
+    p.removeFromTop (px (4.0f));
+
+    auto row2 = p.removeFromTop (px (28.0f));
+    matchButton.setBounds (row2.removeFromLeft (px (74.0f)));
+    row2.removeFromLeft (6);
+    refGainSlider.setBounds (row2);
+
+    p.removeFromTop (px (10.0f));
+    refBandsArea = p;
+}
+
+void RogerEditor::paintReferencePanel (juce::Graphics& g)
+{
+    auto panel = panelArea;
+    g.setColour (juce::Colour (0xff151b22));
+    g.fillRoundedRectangle (panel, 6.0f);
+
+    g.setColour (juce::Colours::white);
+    g.setFont (laf.font (16.0f, true));
+    g.drawText ("REFERENCE", panel.removeFromTop ((float) px (36.0f)).reduced (12, 0).toNearestInt(), juce::Justification::centredLeft);
+
+    const auto& ref = snap.reference;
+    const auto small = laf.font (13.0f);
+    g.setFont (small);
+
+    // ---- what is loaded and the loudness numbers
+    {
+        auto info = refInfoArea;
+        const int lineH = px (21.0f);
+        auto line = [&] (const juce::String& text, juce::Colour c)
+        {
+            g.setColour (c);
+            g.drawText (fitText (small, (float) info.getWidth(), { text, text.substring (0, juce::jmax (6, text.length() - 8)) + "..." }),
+                        info.removeFromTop (lineH), juce::Justification::centredLeft);
+        };
+
+        if (ref.loading)
+            line ("Analysing...  " + juce::String ((int) std::round (ref.progress * 100.0f)) + "%", refColour);
+        else if (ref.error.isNotEmpty())
+            line (ref.error, juce::Colour (0xffff8a65));
+        else if (ref.valid)
+            line (ref.name + "  (" + formatDuration (ref.durationSeconds) + ")", juce::Colours::white);
+        else
+            line ("No reference loaded", textColour);
+
+        float mixOffset = 0.0f, refOffset = 0.0f;
+        computeOffsets (mixOffset, refOffset);
+
+        if (ref.valid)
+            line ("Reference: " + juce::String (ref.lufs, 1) + " LUFS", refColour);
+        else
+            line ("Press Load... to choose a song", textColour);
+
+        line (snap.lufsIntegrated > -69.0f ? "Mix: " + juce::String (snap.lufsIntegrated, 1) + " LUFS (integrated)"
+                                           : juce::String ("Mix: play your track"),
+              mainColour);
+
+        if (ref.valid && snap.lufsIntegrated > -69.0f)
+            line ("Reference shown " + juce::String (refOffset >= 0.0f ? "+" : "") + juce::String (refOffset, 1) + " dB", textColour);
+    }
+
+    // ---- difference between the mix and the reference
+    SpectrumEngine::Curve mix {}, refCurve {};
+    const bool refOk = buildRefArrays (mix, refCurve);
+
+    auto area = refBandsArea;
+    g.setColour (textColour);
+
+    if (! refOk)
+    {
+        g.setFont (laf.font (13.0f));
+        g.drawFittedText ("Load a reference song to see how your mix differs from it.", area.reduced (4, 0), juce::Justification::topLeft, 3);
+        return;
+    }
+
+    std::array<float, SpectrumEngine::numPoints> d {};
+    std::array<bool, SpectrumEngine::numPoints> valid {};
+    computeDiff (mix, refCurve, d, valid);
+
+    int validCount = 0;
+    for (bool v : valid)
+        validCount += v ? 1 : 0;
+
+    if (validCount < 100)
+    {
+        g.setFont (laf.font (13.0f));
+        g.drawFittedText (averageMode ? "Play your mix: the average is being collected." : "Play your mix to compare it with the reference.",
+                          area.reduced (4, 0), juce::Justification::topLeft, 3);
+        return;
+    }
+
+    // broad bands (like a tonal balance meter)
+    struct Band { const char* name; float lo, hi; };
+    const Band bands[] = { { "Low  20-150 Hz", 20.0f, 150.0f }, { "Low-mid  150-800 Hz", 150.0f, 800.0f },
+                           { "High-mid  0.8-5 kHz", 800.0f, 5000.0f }, { "High  5-20 kHz", 5000.0f, 20000.0f } };
+
+    const int rowH = px (22.0f);
+    g.setFont (small);
+
+    for (const auto& b : bands)
+    {
+        float sum = 0.0f;
+        int count = 0;
+        for (int i = 0; i < SpectrumEngine::numPoints; ++i)
+        {
+            const float f = pointFrequency (i);
+            if (valid[(size_t) i] && f >= b.lo && f < b.hi)
+            {
+                sum += d[(size_t) i];
+                ++count;
+            }
+        }
+
+        auto row = area.removeFromTop (rowH);
+        const float mean = count > 0 ? sum / (float) count : 0.0f;
+
+        auto labelArea = row.removeFromLeft ((int) ((float) row.getWidth() * 0.46f));
+        auto valueArea = row.removeFromRight (px (64.0f));
+        auto barArea = row.reduced (4, px (6.0f));
+
+        g.setColour (juce::Colours::white);
+        g.drawText (fitText (small, (float) labelArea.getWidth(), { b.name, juce::String (b.name).upToFirstOccurrenceOf ("  ", false, false) }),
+                    labelArea, juce::Justification::centredLeft);
+
+        g.setColour (juce::Colour (0xff232b33));
+        g.fillRoundedRectangle (barArea.toFloat(), 2.0f);
+
+        if (count > 0)
+        {
+            const float half = (float) barArea.getWidth() * 0.5f;
+            const float len = juce::jlimit (-1.0f, 1.0f, mean / 9.0f) * half;
+            const auto colour = std::abs (mean) < toleranceDb ? juce::Colour (0xff8c99a6)
+                                                              : (mean > 0.0f ? juce::Colour (0xffe5603a) : juce::Colour (0xff3b8fd9));
+            g.setColour (colour);
+            g.fillRect ((float) barArea.getCentreX() + juce::jmin (0.0f, len), (float) barArea.getY(), std::abs (len), (float) barArea.getHeight());
+            g.setColour (juce::Colours::white);
+            g.drawText ((mean >= 0.0f ? "+" : "") + juce::String (mean, 1) + " dB", valueArea, juce::Justification::centredRight);
+        }
+    }
+
+    // biggest differences
+    area.removeFromTop (px (8.0f));
+    g.setColour (textColour);
+    g.setFont (laf.font (12.0f, true));
+    g.drawText ("BIGGEST DIFFERENCES", area.removeFromTop (px (20.0f)), juce::Justification::centredLeft);
+
+    const auto zones = findDiffZones (d, valid);
+    if (zones.empty())
+    {
+        g.setFont (small);
+        g.drawText ("Within +-3 dB of the reference", area.removeFromTop (rowH), juce::Justification::centredLeft);
+        return;
+    }
+
+    for (const auto& z : zones)
+    {
+        if (area.getHeight() < px (44.0f))
+            break;
+
+        auto row = area.removeFromTop (px (44.0f)).reduced (0, 2);
+        const auto colour = z.mean > 0.0f ? juce::Colour (0xffe5603a) : juce::Colour (0xff3b8fd9);
+
+        g.setColour (colour);
+        g.fillRoundedRectangle (row.removeFromLeft (5).toFloat(), 2.0f);
+        row.removeFromLeft (8);
+
+        g.setColour (juce::Colours::white);
+        g.setFont (laf.font (14.0f, true));
+        g.drawText (formatFreq (z.fLo) + " - " + formatFreq (z.fHi), row.removeFromTop (row.getHeight() / 2), juce::Justification::centredLeft);
+
+        g.setColour (colour);
+        g.setFont (small);
+        const juce::String d1 = juce::String (std::abs (z.mean), 1);
+        g.drawText (fitText (small, (float) row.getWidth(),
+                             { z.mean > 0.0f ? "Mix has " + d1 + " dB more" : "Mix has " + d1 + " dB less", (z.mean > 0.0f ? "+" : "-") + d1 + " dB" }),
+                    row, juce::Justification::centredLeft);
+    }
 }

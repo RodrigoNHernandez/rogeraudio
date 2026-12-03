@@ -20,6 +20,18 @@ inserted on overlaps in frequency with another track chosen through the sidechai
 - **Peak labels**: the main spectral peaks of each track are labeled with frequency, note and cents (A4 = 440 Hz), measured
   with a long FFT (about 1.5 Hz per bin at 48 kHz). They can be switched off in Settings.
 - **Which track dominates**: each zone in the Overlaps panel says which source it collides with, which track is louder there and by how many dB.
+- **Reference mode** (the *Reference* button, top right): compares the track Roger is on, usually the mix bus, with a reference
+  song, like a tonal balance meter. Press *Load...* and choose a WAV, AIFF or FLAC file (others depend on what your system can
+  decode); Roger measures its integrated loudness (BS.1770) and its average Mid and Side spectra, using only the parts above the
+  loudness gate. The reference is saved with the project.
+  - *Level matching*, chosen in the drop-down: *To mix (auto)* keeps the reference at the loudness of your mix; *To mix (press
+    Match)* does it once when you press *Match*; *Both to -14 / -16 / -23 LUFS* brings both to a target loudness (display only).
+    The gain slider adds a manual offset.
+  - The graph shows the reference with a +-3 dB band; orange where the mix has more energy, blue where it has less. The panel
+    shows four broad bands (Low, Low-mid, High-mid, High) and the biggest differences. *Live* or *Average* picks which mix curve is used.
+- **LUFS meter**: bottom left, momentary / short-term / integrated loudness of the track Roger is on (*Reset* restarts the integrated value).
+- **Channel** (Mid or Side): which part of the stereo signal is analysed, for the overlaps between tracks and for the reference.
+  Mid is L+R (the same as mono); Side is L-R. Switching it restarts the averages.
 - **Frequency solo**: hold **Shift** (same key on Windows and macOS) and click on the graph, keep the mouse button
   pressed to listen only to that frequency region; move the mouse sideways to sweep. Release to go back to the normal sound.
   While soloing, the output of the track is replaced by a band-pass of the chosen region.
@@ -62,7 +74,8 @@ The VST3 ends up in `build/Roger_artefacts/Release/VST3/`. The workflow `.github
 builds for Windows and macOS on every push; get the plugin from *Actions -> Artifacts*.
 
 Offline tests (synthetic signals): `cmake -B build -DROGER_BUILD_TESTS=ON && cmake --build build --target EngineTest ProcessorTest`
-(`EngineTest` checks the analysis, `ProcessorTest` runs the whole plugin processor with several sidechain inputs).
+(`EngineTest` checks the analysis, loudness meter and reference analysis; `ProcessorTest` runs the whole plugin processor with
+several sidechain inputs, Mid/Side, a reference file and the saved state).
 
 ### Install
 
@@ -95,5 +108,7 @@ Company name and plugin/manufacturer codes are set in `CMakeLists.txt` (`COMPANY
 - Stereo / Mid-Side analysis
 - Output level compensation for the frequency solo
 - Phase / coherence view between the two tracks (low end)
+- Several references averaged into one curve, and saved target curves
+- Listening to the reference through Roger (A/B with level matching)
 - Freeze and compare snapshots, export the zone ranking
 - Percentile-based severity reference instead of peak (more robust to isolated peaks)

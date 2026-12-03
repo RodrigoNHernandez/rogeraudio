@@ -81,15 +81,25 @@ public:
         std::vector<Peak> peaksLiveMain, peaksLiveSide, peaksAvgMain, peaksAvgSide;
         float avgSeconds = 0.0f;
         int avgFrames = 0;
+        Curve mixAvg {};            // average of this track alone (used by the reference comparison)
+        int mixAvgFrames = 0;
+        float mixAvgSeconds = 0.0f;
     };
 
     SpectrumEngine();
+
+    // Hann window and its amplitude scale (a full-scale sine reads 0 dBFS)
+    static float makeHann (std::vector<float>& w, int n);
+
+    // Maps an FFT power spectrum (fftSize bins) to the display curve: 1/N-octave smoothing, dB, tilt
+    static void powerToCurve (const std::vector<float>& power, double sampleRate, float smoothOct, float slope, Curve& out);
 
     void prepare (double newSampleRate);
     void setParams (float slopeDbPerOct, float smoothingOctaves, float sensitivityDb, float fallDbPerSec);
     void process (const SampleRing& mainRing, const SampleRing& sideRing, float dtSeconds);
 
     void resetAverage();
+    void notifySignalChanged(); // e.g. Mid/Side switched: old averages no longer apply
     void freeze (bool useAverage);
     void clearFreeze();
     bool hasFreeze() const noexcept { return hasFrozen; }
@@ -102,33 +112,28 @@ public:
     float getFrequency (int i) const noexcept { return freqs[(size_t) i]; }
 
 private:
-    struct PointMap
-    {
-        bool valid = false;
-        bool interp = true;
-        int i0 = 0, i1 = 0;
-        float pos = 0.0f;
-    };
-
-    void rebuildMap();
     void analyse (const SampleRing& ring, std::vector<float>& power);
     void toDisplay (const std::vector<float>& power, Curve& out);
     void instantSeverity (const Curve& a, const Curve& b, Curve& out) const;
     void findZones (const Curve& sev, const Curve& a, const Curve& b, std::vector<Zone>& out) const;
     void accumulateAverage (float dt);
+    void accumulateMainOnly (float dt);
     void computeAverage();
     void processHiRes (const SampleRing& mainRing, const SampleRing& sideRing, bool bothActive);
     void analyseHi (const SampleRing& ring, std::vector<float>& power);
     void findPeaks (const std::vector<float>& power, std::vector<Peak>& out);
 
     juce::dsp::FFT fft, fftHi;
-    std::vector<float> window, timeBuf, fftBuf, powMain, powSide, prefix;
+    std::vector<float> window, timeBuf, fftBuf, powMain, powSide;
     std::vector<float> hiWindow, hiTime, hiBuf, hiTmpMain, hiTmpSide, hiSmoothMain, hiSmoothSide, hiTmp, hiDb;
     std::vector<double> hiSumMain, hiSumSide, hiPrefix;
     Curve freqs {}, newMain {}, newSide {}, curveMain {}, curveSide {}, severity {}, instSev {};
     Curve avgMain {}, avgSide {}, avgSeverity {}, frozenMain {}, frozenSide {};
     std::array<double, numPoints> sumMain {}, sumSide {};
-    std::array<PointMap, numPoints> pmap {};
+    std::array<double, numPoints> sumMainOnly {};
+    Curve mixAvg {};
+    int mixAvgFrames = 0;
+    float mixAvgSeconds = 0.0f;
     std::vector<Zone> zonesLive, zonesAvg;
     std::vector<Peak> peaksLiveMain, peaksLiveSide, peaksAvgMain, peaksAvgSide;
 

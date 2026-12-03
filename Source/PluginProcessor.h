@@ -3,6 +3,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "SpectrumEngine.h"
 #include "BandIsolator.h"
+#include "LoudnessMeter.h"
+#include "ReferenceData.h"
 
 // Pass-through analyser. Input 0 = this track; inputs 1..4 = up to four sidechain sources
 // (how many can be used depends on the host). The audio is only changed by the frequency solo.
@@ -10,11 +12,48 @@ constexpr int kNumSources = 4;
 
 class RogerProcessor;
 
+// The loaded reference track as the editor needs it (curves already mapped to the display)
+struct ReferenceView
+{
+    bool valid = false, loading = false;
+    juce::String name, error;
+    float lufs = -120.0f, durationSeconds = 0.0f, progress = 0.0f;
+    SpectrumEngine::Curve mid {}, side {};
+};
+
 // Results for every sidechain source, copied under a lock for the editor.
 struct MultiSnapshot
 {
     std::array<SpectrumEngine::Snapshot, kNumSources> src;
     std::array<bool, kNumSources> enabled {}; // source 0 is always shown
+    ReferenceView reference;
+    float lufsMomentary = -120.0f, lufsShortTerm = -120.0f, lufsIntegrated = -120.0f; // of this track
+    int channelMode = 0;                                                               // 0 = Mid, 1 = Side
+};
+
+// Analyses a reference file on its own thread.
+class ReferenceLoader : public juce::Thread
+{
+public:
+    explicit ReferenceLoader (RogerProcessor& p) : juce::Thread ("Roger reference"), owner (p) {}
+
+    void load (const juce::File& f)
+    {
+        stopThread (10000);
+        file = f;
+        progress.store (0.0f);
+        loading.store (true);
+        startThread (juce::Thread::Priority::low);
+    }
+
+    void run() override;
+
+    std::atomic<float> progress { 0.0f };
+    std::atomic<bool> loading { false };
+
+private:
+    RogerProcessor& owner;
+    juce::File file;
 };
 
 // Runs the spectrum analysis about 30 times per second, whether or not the editor is open.
@@ -71,13 +110,31 @@ public:
             engines[(size_t) k].fillSnapshot (out.src[(size_t) k]);
             out.enabled[(size_t) k] = (k == 0) || scEnabled[(size_t) k].load();
         }
+
+        out.reference.valid = reference.valid;
+        out.reference.name = reference.name;
+        out.reference.lufs = reference.lufs;
+        out.reference.durationSeconds = reference.durationSeconds;
+        out.reference.error = refError;
+        out.reference.loading = referenceLoader.loading.load();
+        out.reference.progress = referenceLoader.progress.load();
+        out.reference.mid = refCurveMid;
+        out.reference.side = refCurveSide;
+
+        out.lufsMomentary = mainLoud.getMomentary();
+        out.lufsShortTerm = mainLoud.getShortTerm();
+        out.lufsIntegrated = mainLoud.getIntegrated();
+        out.channelMode = (int) apvts.getRawParameterValue ("channel")->load();
     }
 
     void resetAverage()
     {
-        const juce::ScopedLock sl (engineLock);
-        for (auto& e : engines)
-            e.resetAverage();
+        {
+            const juce::ScopedLock sl (engineLock);
+            for (auto& e : engines)
+                e.resetAverage();
+        }
+        loudResetRequested.store (true); // the loudness measurement restarts together with the average
     }
 
     void captureSnapshot (bool useAverage)
@@ -108,6 +165,49 @@ public:
     void setSoloBandwidth (float octaves) noexcept { soloBwOct.store (octaves); }
     float getSoloBandwidth() const noexcept { return soloBwOct.load(); }
 
+    // Reference track (compare this track with a reference, like a tonal balance meter)
+    void loadReferenceFile (const juce::File& file)
+    {
+        {
+            const juce::ScopedLock sl (engineLock);
+            refError = {};
+        }
+        referenceLoader.load (file);
+    }
+
+    void clearReference()
+    {
+        referenceLoader.stopThread (10000);
+        referenceLoader.loading.store (false);
+
+        const juce::ScopedLock sl (engineLock);
+        reference = {};
+        refError = {};
+        ++refVersion;
+        matchOffsetDb.store (0.0f);
+    }
+
+    void finishReferenceLoad (bool ok, ReferenceData&& data, const juce::String& error)
+    {
+        const juce::ScopedLock sl (engineLock);
+        if (ok)
+        {
+            reference = std::move (data);
+            refError = {};
+            matchOffsetDb.store (0.0f);
+        }
+        else
+        {
+            refError = error;
+        }
+        ++refVersion;
+    }
+
+    void setRefGain (float db) noexcept { refGainDb.store (db); }
+    float getRefGain() const noexcept { return refGainDb.load(); }
+    void setMatchOffset (float db) noexcept { matchOffsetDb.store (db); }
+    float getMatchOffset() const noexcept { return matchOffsetDb.load(); }
+
     float getSidechainPeak (int k) const noexcept { return scPeak[(size_t) k].load(); }
     float getMainPeak() const noexcept { return mainPeak.load(); }
 
@@ -122,7 +222,21 @@ private:
     std::array<SpectrumEngine, kNumSources> engines; // one analysis per (this track, source k) pair
     mutable juce::CriticalSection engineLock;
     uint64_t lastRingPos = 0;
+    int lastChannelMode = 0;
     AnalysisThread analysisThread { *this };
+
+    // loudness of this track (BS.1770) and reference data
+    LoudnessMeter mainLoud;
+    std::atomic<bool> loudResetRequested { false };
+    ReferenceData reference;
+    juce::String refError;
+    uint64_t refVersion = 0, refCurvesVersion = ~(uint64_t) 0;
+    float refCurvesSmooth = -1.0f, refCurvesSlope = -999.0f;
+    SpectrumEngine::Curve refCurveMid {}, refCurveSide {};
+    std::atomic<float> refGainDb { 0.0f }, matchOffsetDb { 0.0f };
+    ReferenceLoader referenceLoader { *this };
+
+    void updateReferenceCurves (float smoothOct, float slopeDb);
 
     static constexpr int chunk = 2048;
     std::array<float, chunk> mono {};

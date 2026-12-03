@@ -28,7 +28,20 @@ RogerProcessor::RogerProcessor()
 
 RogerProcessor::~RogerProcessor()
 {
+    referenceLoader.stopThread (10000);
     analysisThread.stopThread (2000);
+}
+
+void ReferenceLoader::run()
+{
+    ReferenceData data;
+    juce::String error;
+    const bool ok = ReferenceAnalyzer::analyseFile (file, data, progress, [this] { return threadShouldExit(); }, error);
+
+    if (! threadShouldExit())
+        owner.finishReferenceLoad (ok, std::move (data), error);
+
+    loading.store (false);
 }
 
 void AnalysisThread::run()
@@ -70,6 +83,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout RogerProcessor::createLayout
                                                         NormalisableRange<float> (5.0f, 60.0f, 1.0f), 20.0f,
                                                         AudioParameterFloatAttributes().withLabel ("dB/s")));
 
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "channel", 1 }, "Channel",
+                                                         StringArray { "Mid", "Side" }, 0));
+
     return { p.begin(), p.end() };
 }
 
@@ -82,6 +98,7 @@ void RogerProcessor::prepareToPlay (double sampleRate, int)
     }
 
     currentSampleRate = sampleRate;
+    mainLoud.prepare (sampleRate);
     for (auto& b : bands)
         b.prepare (sampleRate);
 
@@ -114,8 +131,10 @@ void RogerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
 {
     juce::ScopedNoDenormals noDenormals;
 
-    // Mix a bus down to mono and push it to a ring buffer. Returns the peak.
-    auto pushMono = [this] (const juce::AudioBuffer<float>& bus, SampleRing& ring) -> float
+    // Push the Mid (L+R) or Side (L-R) part of a bus to a ring buffer. Returns the peak.
+    const int channelMode = (int) apvts.getRawParameterValue ("channel")->load();
+
+    auto pushMono = [this, channelMode] (const juce::AudioBuffer<float>& bus, SampleRing& ring) -> float
     {
         const int total = bus.getNumSamples();
         const int nch = bus.getNumChannels();
@@ -132,13 +151,17 @@ void RogerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
             }
             else
             {
+                const float* l = bus.getReadPointer (0) + done;
+                const float* r = nch > 1 ? bus.getReadPointer (1) + done : nullptr;
+
                 for (int i = 0; i < c; ++i)
                 {
-                    float s = 0.0f;
-                    for (int ch = 0; ch < nch; ++ch)
-                        s += bus.getReadPointer (ch)[done + i];
+                    float s;
+                    if (r != nullptr)
+                        s = channelMode == 0 ? 0.5f * (l[i] + r[i]) : 0.5f * (l[i] - r[i]);
+                    else
+                        s = channelMode == 0 ? l[i] : 0.0f; // a mono track has no Side
 
-                    s /= (float) nch;
                     mono[(size_t) i] = s;
                     peak = juce::jmax (peak, std::abs (s));
                 }
@@ -156,6 +179,14 @@ void RogerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
         auto mainBus = getBusBuffer (buffer, true, 0);
         const float p = pushMono (mainBus, mainRing);
         mainPeak.store (juce::jmax (p, mainPeak.load() * 0.9f));
+
+        if (loudResetRequested.exchange (false))
+            mainLoud.reset();
+
+        if (mainBus.getNumChannels() > 0)
+            mainLoud.process (mainBus.getReadPointer (0),
+                              mainBus.getNumChannels() > 1 ? mainBus.getReadPointer (1) : nullptr,
+                              mainBus.getNumSamples());
     }
 
     for (int k = 0; k < kNumSources; ++k)
@@ -279,6 +310,17 @@ void RogerProcessor::updateAnalysis (float dtSeconds)
 
     const juce::ScopedLock sl (engineLock);
 
+    // Mid/Side switched: the old averages no longer apply
+    const int channelMode = (int) apvts.getRawParameterValue ("channel")->load();
+    if (channelMode != lastChannelMode)
+    {
+        lastChannelMode = channelMode;
+        for (auto& e : engines)
+            e.notifySignalChanged();
+    }
+
+    updateReferenceCurves (smoothTable[idx], apvts.getRawParameterValue ("slope")->load());
+
     // nothing to analyse until new audio has arrived (e.g. transport stopped and the host is not running us)
     const auto pos = mainRing.position();
     if (pos == lastRingPos)
@@ -301,6 +343,25 @@ void RogerProcessor::updateAnalysis (float dtSeconds)
     }
 }
 
+void RogerProcessor::updateReferenceCurves (float smoothOct, float slopeDb)
+{
+    if (! reference.valid)
+    {
+        refCurvesVersion = refVersion;
+        return;
+    }
+
+    if (refCurvesVersion == refVersion && std::abs (refCurvesSmooth - smoothOct) < 1.0e-6f
+        && std::abs (refCurvesSlope - slopeDb) < 1.0e-4f)
+        return;
+
+    SpectrumEngine::powerToCurve (reference.powMid, reference.sampleRate, smoothOct, slopeDb, refCurveMid);
+    SpectrumEngine::powerToCurve (reference.powSide, reference.sampleRate, smoothOct, slopeDb, refCurveSide);
+    refCurvesVersion = refVersion;
+    refCurvesSmooth = smoothOct;
+    refCurvesSlope = slopeDb;
+}
+
 juce::AudioProcessorEditor* RogerProcessor::createEditor()
 {
     return new RogerEditor (*this);
@@ -308,15 +369,63 @@ juce::AudioProcessorEditor* RogerProcessor::createEditor()
 
 void RogerProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    if (auto xml = apvts.copyState().createXml())
+    auto state = apvts.copyState();
+
+    {
+        const juce::ScopedLock sl (engineLock);
+        if (reference.valid)
+        {
+            state.setProperty ("refName", reference.name, nullptr);
+            state.setProperty ("refSr", reference.sampleRate, nullptr);
+            state.setProperty ("refLufs", (double) reference.lufs, nullptr);
+            state.setProperty ("refDur", (double) reference.durationSeconds, nullptr);
+            state.setProperty ("refMid", ReferenceAnalyzer::encodePower (reference.powMid), nullptr);
+            state.setProperty ("refSide", ReferenceAnalyzer::encodePower (reference.powSide), nullptr);
+        }
+        else
+        {
+            for (const char* key : { "refName", "refSr", "refLufs", "refDur", "refMid", "refSide" })
+                state.removeProperty (key, nullptr);
+        }
+    }
+
+    state.setProperty ("matchOffset", (double) matchOffsetDb.load(), nullptr);
+    state.setProperty ("refGain", (double) refGainDb.load(), nullptr);
+
+    if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
 
 void RogerProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
-    if (auto xml = getXmlFromBinary (data, sizeInBytes))
-        if (xml->hasTagName (apvts.state.getType()))
-            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+    auto xml = getXmlFromBinary (data, sizeInBytes);
+    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType()))
+        return;
+
+    apvts.replaceState (juce::ValueTree::fromXml (*xml));
+
+    const auto st = apvts.state;
+    matchOffsetDb.store ((float) (double) st.getProperty ("matchOffset", 0.0));
+    refGainDb.store ((float) (double) st.getProperty ("refGain", 0.0));
+
+    if (st.hasProperty ("refMid") && st.hasProperty ("refSide"))
+    {
+        ReferenceData d;
+        d.name = st.getProperty ("refName").toString();
+        d.sampleRate = (double) st.getProperty ("refSr", 48000.0);
+        d.lufs = (float) (double) st.getProperty ("refLufs", -120.0);
+        d.durationSeconds = (float) (double) st.getProperty ("refDur", 0.0);
+        d.powMid = ReferenceAnalyzer::decodePower (st.getProperty ("refMid").toString());
+        d.powSide = ReferenceAnalyzer::decodePower (st.getProperty ("refSide").toString());
+        d.valid = (int) d.powMid.size() == SpectrumEngine::numBins && (int) d.powSide.size() == SpectrumEngine::numBins;
+
+        if (d.valid)
+        {
+            const juce::ScopedLock sl (engineLock);
+            reference = std::move (d);
+            ++refVersion;
+        }
+    }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

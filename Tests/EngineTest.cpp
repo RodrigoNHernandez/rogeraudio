@@ -2,6 +2,8 @@
 #include "SpectrumEngine.h"
 #include "BandIsolator.h"
 #include "NoteName.h"
+#include "LoudnessMeter.h"
+#include "ReferenceData.h"
 
 #include <cmath>
 #include <cstdio>
@@ -187,10 +189,147 @@ static bool runIsolatorTest()
     return std::abs (centre) < 1.0f && oneOct < -20.0f && twoOct < -35.0f && below < -35.0f;
 }
 
+
+//==============================================================================
+// Loudness meter (BS.1770)
+static bool runLoudnessTest()
+{
+    // K-weighting stage 1 at 48 kHz must match the values published in the standard
+    double b0, b1, b2, a1, a2;
+    LoudnessMeter::shelfCoefficients (48000.0, b0, b1, b2, a1, a2);
+    const bool coeffOk = near ((float) b0, 1.53512485958697f, 1.0e-4f) && near ((float) a1, -1.69065929318241f, 1.0e-4f);
+
+    auto measure = [] (bool stereo)
+    {
+        LoudnessMeter m;
+        m.prepare (48000.0);
+        const double twoPi = 6.283185307179586;
+        std::vector<float> x (4800);
+        long n = 0;
+        for (int block = 0; block < 200; ++block) // 20 s
+        {
+            for (auto& v : x)
+                v = 0.1f * (float) std::sin (twoPi * 1000.0 * (double) (n++) / 48000.0); // -20 dBFS peak
+            m.process (x.data(), stereo ? x.data() : nullptr, (int) x.size());
+        }
+        return m.getIntegrated();
+    };
+
+    const float st = measure (true);
+    const float mono = measure (false);
+    std::printf ("loudness: K-weighting coefficients %s, stereo -20 dBFS sine = %.2f LUFS (expect -20.0), single channel = %.2f (expect -23.0)\n",
+                 coeffOk ? "ok" : "WRONG", st, mono);
+    return coeffOk && near (st, -20.0f, 0.15f) && near (mono, -23.0f, 0.15f);
+}
+
+// Reference analysis from a real file
+static bool runReferenceTest()
+{
+    const double sr = 44100.0;
+    auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("roger_test_reference.wav");
+    tmp.deleteFile();
+
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::FileOutputStream> stream (tmp.createOutputStream());
+        std::unique_ptr<juce::AudioFormatWriter> writer (wav.createWriterFor (stream.get(), sr, 2, 16, {}, 0));
+        if (writer == nullptr)
+        {
+            std::printf ("reference: could not create the test file\n");
+            return false;
+        }
+        stream.release();
+
+        const double twoPi = 6.283185307179586;
+        juce::AudioBuffer<float> buf (2, 44100);
+        long n = 0;
+        for (int sec = 0; sec < 12; ++sec)
+        {
+            for (int i = 0; i < 44100; ++i, ++n)
+            {
+                const double t = (double) n / sr;
+                const float v = 0.1f * (float) std::sin (twoPi * 100.0 * t) + 0.1f * (float) std::sin (twoPi * 3000.0 * t);
+                buf.setSample (0, i, v);
+                buf.setSample (1, i, v);
+            }
+            writer->writeFromAudioSampleBuffer (buf, 0, 44100);
+        }
+    }
+
+    ReferenceData ref;
+    std::atomic<float> progress { 0.0f };
+    juce::String error;
+    const bool loaded = ReferenceAnalyzer::analyseFile (tmp, ref, progress, [] { return false; }, error);
+
+    // the same signal measured directly
+    LoudnessMeter direct;
+    direct.prepare (sr);
+    {
+        const double twoPi = 6.283185307179586;
+        std::vector<float> x (4410);
+        long n = 0;
+        for (int block = 0; block < 120; ++block)
+        {
+            for (auto& v : x)
+            {
+                const double t = (double) (n++) / sr;
+                v = 0.1f * (float) std::sin (twoPi * 100.0 * t) + 0.1f * (float) std::sin (twoPi * 3000.0 * t);
+            }
+            direct.process (x.data(), x.data(), (int) x.size());
+        }
+    }
+
+    bool spectrumOk = false, sideOk = false;
+    if (loaded)
+    {
+        SpectrumEngine::Curve mid {}, side {};
+        SpectrumEngine::powerToCurve (ref.powMid, ref.sampleRate, 0.0f, 0.0f, mid);
+        SpectrumEngine::powerToCurve (ref.powSide, ref.sampleRate, 0.0f, 0.0f, side);
+
+        auto at = [] (const SpectrumEngine::Curve& c, float f)
+        {
+            const int i = (int) std::round (std::log10 (f / SpectrumEngine::minFreq) / 3.0f * (float) (SpectrumEngine::numPoints - 1));
+            float best = -999.0f;
+            for (int k = i - 6; k <= i + 6; ++k)
+                best = std::max (best, c[(size_t) std::clamp (k, 0, SpectrumEngine::numPoints - 1)]);
+            return best;
+        };
+
+        const float a = at (mid, 100.0f), b = at (mid, 3000.0f), c = at (mid, 800.0f), sideLevel = at (side, 100.0f);
+        std::printf ("reference: peaks at 100 Hz %.1f dB, 3 kHz %.1f dB (expect about -20), 800 Hz %.1f dB (empty), side at 100 Hz %.1f dB\n",
+                     a, b, c, sideLevel);
+        spectrumOk = a > -23.0f && a < -17.5f && b > -23.0f && b < -17.5f && c < -60.0f;
+        sideOk = sideLevel < -80.0f; // left = right: no side content
+    }
+
+    // saving in the plugin state keeps the curve
+    bool roundTrip = false;
+    if (loaded)
+    {
+        const auto decoded = ReferenceAnalyzer::decodePower (ReferenceAnalyzer::encodePower (ref.powMid));
+        roundTrip = decoded.size() == ref.powMid.size();
+        for (size_t k = 0; roundTrip && k < decoded.size(); k += 17)
+        {
+            const float original = 10.0f * std::log10 (ref.powMid[k] + 1.0e-25f);
+            const float restored = 10.0f * std::log10 (decoded[k] + 1.0e-25f);
+            if (original > -240.0f && std::abs (original - restored) > 0.02f)
+                roundTrip = false;
+        }
+    }
+
+    std::printf ("reference: loaded %s%s, loudness %.2f LUFS (direct measurement %.2f), duration %.1f s, state encode/decode %s\n",
+                 loaded ? "yes" : "NO", loaded ? "" : (" (" + error + ")").toRawUTF8(), loaded ? ref.lufs : 0.0f,
+                 direct.getIntegrated(), loaded ? ref.durationSeconds : 0.0f, roundTrip ? "ok" : "FAILED");
+
+    tmp.deleteFile();
+    return loaded && near (ref.lufs, direct.getIntegrated(), 0.15f) && spectrumOk && sideOk && roundTrip;
+}
+
 int main()
 {
     const bool results[] = { runCollisionTest (0.0f, true), runCollisionTest (4.5f, false), runAverageTest(),
-                             runDominanceTest(), runPeakTest(), runNoteTest(), runIsolatorTest() };
+                             runDominanceTest(), runPeakTest(), runNoteTest(), runIsolatorTest(),
+                             runLoudnessTest(), runReferenceTest() };
 
     int failed = 0;
     for (bool ok : results)

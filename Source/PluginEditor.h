@@ -48,20 +48,36 @@ private:
     void saveSettings() const;
     void applyTextScale();
 
+    // reference comparison
+    void chooseReferenceFile();
+    void layoutReferencePanel();
+    void paintReferencePanel (juce::Graphics& g);
+    void computeOffsets (float& mixOffset, float& refOffset) const;
+    bool buildRefArrays (SpectrumEngine::Curve& mix, SpectrumEngine::Curve& ref) const;
+
     RogerLookAndFeel laf; // declared first so it is destroyed last
     RogerProcessor& proc;
 
     juce::TooltipWindow tooltipWindow { this, 500 };
 
     juce::Slider slopeSlider, sensSlider, fallSlider;
-    juce::ComboBox smoothBox, rangeBox;
-    juce::Label slopeLabel, sensLabel, fallLabel, smoothLabel, rangeLabel;
+    juce::ComboBox smoothBox, rangeBox, channelBox;
+    juce::Label slopeLabel, sensLabel, fallLabel, smoothLabel, rangeLabel, channelLabel;
     std::unique_ptr<SliderAttachment> slopeAtt, sensAtt, fallAtt;
-    std::unique_ptr<ComboAttachment> smoothAtt, rangeAtt;
+    std::unique_ptr<ComboAttachment> smoothAtt, rangeAtt, channelAtt;
     juce::TextButton zonesButton { "Overlaps" };
     juce::TextButton settingsButton { "Settings" };
     juce::TextButton modeLiveButton { "Live" }, modeAvgButton { "Average" };
-    juce::TextButton resetAvgButton { "Reset" }, snapButton { "Snapshot" };
+    juce::TextButton resetAvgButton { "Reset" }, snapButton { "Snapshot" }, referenceButton { "Reference" };
+
+    // reference panel
+    juce::TextButton loadRefButton { "Load..." }, clearRefButton { "Clear" }, matchButton { "Match" };
+    juce::ComboBox matchModeBox;
+    juce::Slider refGainSlider;
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::Rectangle<int> refInfoArea, refBandsArea;
+    bool referenceMode = false;
+    int matchMode = 0;
 
     MultiSnapshot snap; // latest data from the analysis thread (one entry per sidechain source)
     bool averageMode = false;

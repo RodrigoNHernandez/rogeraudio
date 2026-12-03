@@ -10,21 +10,21 @@ constexpr float activityGateDb = -75.0f; // both tracks must be above this to co
 float dbToPower (float db) { return std::exp (db * 0.23025851f); }
 } // namespace
 
+float SpectrumEngine::makeHann (std::vector<float>& w, int n)
+{
+    w.resize ((size_t) n);
+    double sum = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double v = 0.5 - 0.5 * std::cos (2.0 * juce::MathConstants<double>::pi * i / (n - 1));
+        w[(size_t) i] = (float) v;
+        sum += v;
+    }
+    return (float) (2.0 / sum);
+}
+
 SpectrumEngine::SpectrumEngine() : fft (fftOrder), fftHi (hiOrder)
 {
-    auto makeHann = [] (std::vector<float>& w, int n)
-    {
-        w.resize ((size_t) n);
-        double sum = 0.0;
-        for (int i = 0; i < n; ++i)
-        {
-            const double v = 0.5 - 0.5 * std::cos (2.0 * juce::MathConstants<double>::pi * i / (n - 1));
-            w[(size_t) i] = (float) v;
-            sum += v;
-        }
-        return (float) (2.0 / sum); // a full-scale sine reads 0 dBFS
-    };
-
     ampScale = makeHann (window, fftSize);
     hiAmpScale = makeHann (hiWindow, hiSize);
 
@@ -32,7 +32,6 @@ SpectrumEngine::SpectrumEngine() : fft (fftOrder), fftHi (hiOrder)
     fftBuf.assign ((size_t) fftSize * 2, 0.0f);
     powMain.assign ((size_t) numBins, 0.0f);
     powSide.assign ((size_t) numBins, 0.0f);
-    prefix.assign ((size_t) numBins + 1, 0.0f);
 
     hiTime.assign ((size_t) hiSize, 0.0f);
     hiBuf.assign ((size_t) hiSize * 2, 0.0f);
@@ -60,6 +59,7 @@ SpectrumEngine::SpectrumEngine() : fft (fftOrder), fftHi (hiOrder)
     severity.fill (0.0f);
     instSev.fill (0.0f);
     avgSeverity.fill (0.0f);
+    mixAvg.fill (floorDb);
 
     prepare (48000.0);
 }
@@ -67,7 +67,6 @@ SpectrumEngine::SpectrumEngine() : fft (fftOrder), fftHi (hiOrder)
 void SpectrumEngine::prepare (double newSampleRate)
 {
     sampleRate = newSampleRate > 0.0 ? newSampleRate : 48000.0;
-    rebuildMap();
     resetAverage();
 }
 
@@ -77,44 +76,7 @@ void SpectrumEngine::setParams (float slopeDbPerOct, float smoothingOctaves, flo
     sens = sensitivityDb;
     fall = fallDbPerSec;
 
-    if (std::abs (smoothingOctaves - smoothOct) > 1.0e-6f)
-    {
-        smoothOct = smoothingOctaves;
-        rebuildMap();
-    }
-}
-
-void SpectrumEngine::rebuildMap()
-{
-    const float binHz = (float) (sampleRate / (double) fftSize);
-
-    for (int i = 0; i < numPoints; ++i)
-    {
-        auto& m = pmap[(size_t) i];
-        m = PointMap {};
-        const float f = freqs[(size_t) i];
-
-        if (f > 0.49f * (float) sampleRate)
-            continue; // above what this sample rate can show
-
-        m.valid = true;
-        m.pos = f / binHz;
-
-        if (smoothOct > 0.0f)
-        {
-            const float lo = f * std::pow (2.0f, -0.5f * smoothOct);
-            const float hi = f * std::pow (2.0f, 0.5f * smoothOct);
-            const int i0 = std::max (1, (int) std::ceil (lo / binHz));
-            const int i1 = std::min (numBins - 1, (int) std::floor (hi / binHz));
-
-            if (i1 > i0)
-            {
-                m.i0 = i0;
-                m.i1 = i1;
-                m.interp = false;
-            }
-        }
-    }
+    smoothOct = smoothingOctaves;
 }
 
 void SpectrumEngine::analyse (const SampleRing& ring, std::vector<float>& power)
@@ -136,31 +98,50 @@ void SpectrumEngine::analyse (const SampleRing& ring, std::vector<float>& power)
 
 void SpectrumEngine::toDisplay (const std::vector<float>& power, Curve& out)
 {
-    prefix[0] = 0.0f;
-    for (int k = 0; k < numBins; ++k)
-        prefix[(size_t) k + 1] = prefix[(size_t) k] + power[(size_t) k];
+    powerToCurve (power, sampleRate, smoothOct, slope, out);
+}
+
+void SpectrumEngine::powerToCurve (const std::vector<float>& power, double sr, float smoothOct, float slope, Curve& out)
+{
+    const int bins = (int) power.size();
+    const float binHz = (float) (sr / (double) fftSize);
+
+    std::vector<double> prefix ((size_t) bins + 1, 0.0);
+    for (int k = 0; k < bins; ++k)
+        prefix[(size_t) k + 1] = prefix[(size_t) k] + (double) power[(size_t) k];
 
     for (int i = 0; i < numPoints; ++i)
     {
-        const auto& m = pmap[(size_t) i];
+        const float f = minFreq * std::pow (maxFreq / minFreq, (float) i / (float) (numPoints - 1));
 
-        if (! m.valid)
+        if (f > 0.49f * (float) sr)
         {
-            out[(size_t) i] = floorDb;
+            out[(size_t) i] = floorDb; // above what this sample rate can show
             continue;
         }
 
-        const float f = freqs[(size_t) i];
-        float db;
+        const float pos = f / binHz;
+        bool interp = true;
+        int i0 = 0, i1 = 0;
 
-        if (m.interp)
+        if (smoothOct > 0.0f)
+        {
+            const float lo = f * std::pow (2.0f, -0.5f * smoothOct);
+            const float hi = f * std::pow (2.0f, 0.5f * smoothOct);
+            i0 = std::max (1, (int) std::ceil (lo / binHz));
+            i1 = std::min (bins - 1, (int) std::floor (hi / binHz));
+            interp = ! (i1 > i0);
+        }
+
+        float db;
+        if (interp)
         {
             // Catmull-Rom interpolation between FFT bins, in dB: rounder curve than linear
-            const int k = (int) m.pos;
-            const float t = m.pos - (float) k;
-            auto bin = [&power] (int idx)
+            const int k = (int) pos;
+            const float t = pos - (float) k;
+            auto bin = [&power, bins] (int idx)
             {
-                return 10.0f * std::log10 (power[(size_t) juce::jlimit (0, numBins - 1, idx)] + 1.0e-15f);
+                return 10.0f * std::log10 (power[(size_t) juce::jlimit (0, bins - 1, idx)] + 1.0e-15f);
             };
             const float p0 = bin (k - 1), p1 = bin (k), p2 = bin (k + 1), p3 = bin (k + 2);
             db = 0.5f * ((2.0f * p1) + (-p0 + p2) * t + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t * t
@@ -168,7 +149,7 @@ void SpectrumEngine::toDisplay (const std::vector<float>& power, Curve& out)
         }
         else
         {
-            const float p = (prefix[(size_t) m.i1 + 1] - prefix[(size_t) m.i0]) / (float) (m.i1 - m.i0 + 1);
+            const float p = (float) ((prefix[(size_t) i1 + 1] - prefix[(size_t) i0]) / (double) (i1 - i0 + 1));
             db = 10.0f * std::log10 (p + 1.0e-15f);
         }
 
@@ -224,6 +205,9 @@ void SpectrumEngine::process (const SampleRing& mainRing, const SampleRing& side
 
     if (bothActive)
         accumulateAverage (dt);
+
+    if (peakA > activityGateDb)
+        accumulateMainOnly (dt);
 
     // Peak frequencies use a longer FFT, so they are computed less often
     if (++hiCounter >= 5)
@@ -346,6 +330,24 @@ void SpectrumEngine::accumulateAverage (float dt)
     computeAverage();
 }
 
+void SpectrumEngine::accumulateMainOnly (float dt)
+{
+    for (int i = 0; i < numPoints; ++i)
+        sumMainOnly[(size_t) i] += (double) dbToPower (newMain[(size_t) i]);
+
+    ++mixAvgFrames;
+    mixAvgSeconds += dt;
+
+    for (int i = 0; i < numPoints; ++i)
+        mixAvg[(size_t) i] = std::max (floorDb, 10.0f * std::log10 ((float) (sumMainOnly[(size_t) i] / mixAvgFrames) + 1.0e-15f));
+}
+
+void SpectrumEngine::notifySignalChanged()
+{
+    resetAverage();
+    hiInitialised = false;
+}
+
 void SpectrumEngine::computeAverage()
 {
     if (avgFrames <= 0)
@@ -371,6 +373,11 @@ void SpectrumEngine::resetAverage()
     avgSide.fill (floorDb);
     avgSeverity.fill (0.0f);
     zonesAvg.clear();
+
+    sumMainOnly.fill (0.0);
+    mixAvg.fill (floorDb);
+    mixAvgFrames = 0;
+    mixAvgSeconds = 0.0f;
 
     std::fill (hiSumMain.begin(), hiSumMain.end(), 0.0);
     std::fill (hiSumSide.begin(), hiSumSide.end(), 0.0);
@@ -414,6 +421,9 @@ void SpectrumEngine::fillSnapshot (Snapshot& out) const
     out.peaksAvgSide = peaksAvgSide;
     out.avgSeconds = avgSeconds;
     out.avgFrames = avgFrames;
+    out.mixAvg = mixAvg;
+    out.mixAvgFrames = mixAvgFrames;
+    out.mixAvgSeconds = mixAvgSeconds;
 }
 
 //==============================================================================

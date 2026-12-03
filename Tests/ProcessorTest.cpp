@@ -127,7 +127,130 @@ int main()
     const bool restoredOk = std::abs (restored - 0.3f) < 0.02f; // sqrt(2 * 0.3^2 / 2) = 0.3
     std::printf ("output after releasing the solo: RMS %.3f (expect 0.300)\n", restored);
 
-    const bool ok = enabledOk && zone1 && zone2 && noFalse && avgOk && soloOk && restoredOk;
+    // ---- loudness of this track: stereo sine at -20 dBFS peak on both channels -> about -20 LUFS (checked on a fresh rig)
+    // ---- Mid / Side: tone A is in both channels (Mid), tone B is out of phase (Side)
+    struct MsRig
+    {
+        RogerProcessor proc;
+        juce::AudioBuffer<float> buffer { 2, kBlock };
+        long n = 0;
+
+        MsRig()
+        {
+            juce::AudioProcessor::BusesLayout layout;
+            layout.inputBuses = { juce::AudioChannelSet::stereo(), juce::AudioChannelSet::disabled(), juce::AudioChannelSet::disabled(),
+                                  juce::AudioChannelSet::disabled(), juce::AudioChannelSet::disabled() };
+            layout.outputBuses = { juce::AudioChannelSet::stereo() };
+            proc.setBusesLayout (layout);
+            proc.prepareToPlay (kSr, kBlock);
+        }
+
+        void run (double seconds)
+        {
+            const double twoPi = 6.283185307179586;
+            const int blocks = (int) (seconds * kSr / kBlock);
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (int i = 0; i < kBlock; ++i, ++n)
+                {
+                    const double t = (double) n / kSr;
+                    const float mid = 0.1f * (float) std::sin (twoPi * 300.0 * t);   // same in L and R
+                    const float side = 0.1f * (float) std::sin (twoPi * 2000.0 * t); // opposite in L and R
+                    buffer.setSample (0, i, mid + side);
+                    buffer.setSample (1, i, mid - side);
+                }
+                juce::MidiBuffer midi;
+                proc.processBlock (buffer, midi);
+                juce::Thread::sleep ((int) (1000.0 * kBlock / kSr));
+            }
+        }
+
+        // level (dB) of this track's curve around f
+        float levelAt (float f)
+        {
+            MultiSnapshot snap;
+            proc.getSnapshot (snap);
+            const int i = (int) std::round (std::log10 (f / SpectrumEngine::minFreq) / 3.0f * (float) (SpectrumEngine::numPoints - 1));
+            float best = -999.0f;
+            for (int k = i - 8; k <= i + 8; ++k)
+                best = std::max (best, snap.src[0].main[(size_t) std::clamp (k, 0, SpectrumEngine::numPoints - 1)]);
+            return best;
+        }
+    };
+
+    bool msOk = false, loudOk = false, refOk = false, stateOk = false;
+    {
+        MsRig ms;
+        ms.run (3.0);
+        const float midA = ms.levelAt (300.0f), midB = ms.levelAt (2000.0f);
+
+        MultiSnapshot snap;
+        ms.proc.getSnapshot (snap);
+        // stereo: L = mid + side, R = mid - side -> each channel has peak 0.1 of each tone
+        loudOk = snap.lufsIntegrated > -40.0f && snap.lufsIntegrated < -10.0f;
+        std::printf ("loudness of this track: integrated %.1f LUFS, momentary %.1f\n", snap.lufsIntegrated, snap.lufsMomentary);
+
+        if (auto* ch = ms.proc.apvts.getParameter ("channel"))
+            ch->setValueNotifyingHost (1.0f); // Side
+        ms.run (3.0);
+        const float sideA = ms.levelAt (300.0f), sideB = ms.levelAt (2000.0f);
+
+        std::printf ("mid/side: Mid view -> 300 Hz %.1f dB, 2 kHz %.1f dB | Side view -> 300 Hz %.1f dB, 2 kHz %.1f dB\n",
+                     midA, midB, sideA, sideB);
+        msOk = midA > midB + 40.0f && sideB > sideA + 40.0f;
+
+        // ---- reference file loaded through the processor, and kept in the saved state
+        auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("roger_proc_reference.wav");
+        tmp.deleteFile();
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::FileOutputStream> stream (tmp.createOutputStream());
+            std::unique_ptr<juce::AudioFormatWriter> writer (wav.createWriterFor (stream.get(), 44100.0, 2, 16, {}, 0));
+            stream.release();
+            juce::AudioBuffer<float> buf (2, 44100);
+            long n = 0;
+            for (int sec = 0; sec < 8; ++sec)
+            {
+                for (int i = 0; i < 44100; ++i, ++n)
+                {
+                    const float v = 0.2f * (float) std::sin (6.283185307179586 * 1000.0 * (double) n / 44100.0);
+                    buf.setSample (0, i, v);
+                    buf.setSample (1, i, v);
+                }
+                writer->writeFromAudioSampleBuffer (buf, 0, 44100);
+            }
+        }
+
+        ms.proc.loadReferenceFile (tmp);
+        for (int w = 0; w < 100; ++w)
+        {
+            juce::Thread::sleep (100);
+            ms.proc.getSnapshot (snap);
+            if (! snap.reference.loading && snap.reference.valid)
+                break;
+        }
+
+        refOk = snap.reference.valid && std::abs (snap.reference.lufs - (-14.0f)) < 0.6f;
+        std::printf ("reference via processor: valid %s, %.2f LUFS (expect about -14), name %s\n",
+                     snap.reference.valid ? "yes" : "NO", snap.reference.lufs, snap.reference.name.toRawUTF8());
+
+        // state round trip into a brand-new processor
+        juce::MemoryBlock state;
+        ms.proc.getStateInformation (state);
+
+        MsRig restored;
+        restored.proc.setStateInformation (state.getData(), (int) state.getSize());
+        juce::Thread::sleep (300);
+        MultiSnapshot snap2;
+        restored.proc.getSnapshot (snap2);
+        stateOk = snap2.reference.valid && std::abs (snap2.reference.lufs - snap.reference.lufs) < 0.01f
+                  && snap2.reference.name == snap.reference.name;
+        std::printf ("reference restored from the saved state: %s (%zu bytes of state)\n", stateOk ? "yes" : "NO", state.getSize());
+
+        tmp.deleteFile();
+    }
+
+    const bool ok = enabledOk && zone1 && zone2 && noFalse && avgOk && soloOk && restoredOk && msOk && loudOk && refOk && stateOk;
     std::printf (ok ? "ALL PROCESSOR TESTS PASSED\n" : "PROCESSOR TEST FAILED\n");
     return ok ? 0 : 1;
 }
